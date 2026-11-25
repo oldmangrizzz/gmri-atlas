@@ -9,7 +9,7 @@ const EARTH_M = 6371000;
 const OFF_ROUTE_M = 80;
 const ARRIVE_M = 40;
 const REROUTE_COOLDOWN_MS = 20000;
-const ALERT_BANDS_M = [1600, 800, 200, 50];
+const ALERT_BANDS_M = [1600, 400, 80];
 
 export function haversineM(a, b) {
   const dLat = ((b.lat - a.lat) * Math.PI) / 180;
@@ -152,6 +152,7 @@ export function createGuidance({
   let lastRerouteAt = 0;
   let spoken = new Set();
   let lastPhrase = '';
+  let lastCue = null;
 
   async function say(text) {
     const phrase = String(text || '').trim();
@@ -206,6 +207,7 @@ export function createGuidance({
             state = next;
             spoken = new Set();
             lastPhrase = '';
+            lastCue = null;
             onUpdate({ kind: 'rerouted', guidance: next });
           }
         } catch {
@@ -223,8 +225,25 @@ export function createGuidance({
       next: nxt,
       remainingM: remaining,
     });
+    // If we just passed a maneuver without an at-turn cue (sparse GPS),
+    // speak that turn now so a highway exit is not silent after the 1-mile warning.
+    if (
+      lastCue &&
+      nxt &&
+      nxt.index !== lastCue.index
+    ) {
+      const atBand = ALERT_BANDS_M.at(-1);
+      const passed = `${lastCue.index}:${atBand}`;
+      if (!spoken.has(passed)) {
+        spoken.add(passed);
+        await say(phraseUpcoming(lastCue.maneuver, 0));
+      }
+    }
+    if (nxt) lastCue = { index: nxt.index, maneuver: nxt.maneuver };
     if (!nxt) return;
-    const band = ALERT_BANDS_M.find((b) => nxt.distM <= b) || null;
+    // Tightest band the fix has entered, not the first (largest) match —
+    // otherwise a 1-mile cue is spoken once and 0.25-mile / at-turn never fire.
+    const band = ALERT_BANDS_M.filter((b) => nxt.distM <= b).at(-1);
     if (band == null) return;
     const key = `${nxt.index}:${band}`;
     if (spoken.has(key)) return;
@@ -237,6 +256,7 @@ export function createGuidance({
     state = guidance;
     spoken = new Set();
     lastPhrase = '';
+    lastCue = null;
     lastRerouteAt = 0;
     if (typeof requestWakeLock === 'function') {
       Promise.resolve(requestWakeLock())
