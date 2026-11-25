@@ -556,7 +556,11 @@ test('only nearby full closures with geometry become heading-locked excludes; th
   assert.ok(ex.exclude_polygons.length > 0);
   assert.ok(
     ex.exclude_polygons.every(
-      (ring) => ring.length >= 5 && ring[0].lat === ring[ring.length - 1].lat,
+      (ring) =>
+        ring.length >= 5 &&
+        Array.isArray(ring[0]) &&
+        ring[0][0] === ring[ring.length - 1][0] &&
+        ring[0][1] === ring[ring.length - 1][1],
     ),
   );
   // Metro-wide "closed" incidents must not all become excludes.

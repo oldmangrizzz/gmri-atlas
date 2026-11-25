@@ -147,7 +147,9 @@ export function excludesForFullClosures(items) {
       decimate(c.line, Math.min(16, c.line.length)),
       CLOSURE_POLYGON_WIDTH_KM,
     );
-    if (ring.length >= 4) exclude_polygons.push(ring);
+    // Valhalla exclude_polygons are rings of [lon, lat] arrays, not {lat, lon}.
+    if (ring.length >= 4)
+      exclude_polygons.push(ring.map((p) => [p.lon, p.lat]));
   }
   return { exclude_locations, exclude_polygons };
 }
