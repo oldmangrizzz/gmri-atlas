@@ -1,0 +1,22 @@
+{
+  "id": "gev-atlas",
+  "name": "Atlas",
+  "short_name": "Atlas",
+  "description": "Hey Atlas voice on the phone: push-to-talk on the phone mic, spoken replies as media to paired hearing aids.",
+  "start_url": "/?gmri=atlas&gmri_voice=local",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0a0a0f",
+  "theme_color": "#0a0a0f",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    {
+      "src": "icons/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

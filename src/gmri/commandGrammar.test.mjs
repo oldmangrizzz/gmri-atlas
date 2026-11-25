@@ -206,3 +206,50 @@ test('tolerates what local ASR actually heard (Parakeet spike, 2026-11-24)', () 
   // Only the first word is corrected: a place called "Root" stays a place.
   assert.equal(act('show me Root Square').args.query, 'Root Square');
 });
+
+test("what's around me is area awareness, not an explanation", () => {
+  const here = parseCommand("Hey Atlas, what's around me");
+  assert.equal(here.ok, true);
+  assert.equal(here.kind, 'briefing');
+  assert.equal(here.action, 'area_awareness');
+  assert.equal(here.args.here, true);
+  assert.equal(parseCommand('around me').action, 'area_awareness');
+  assert.equal(parseCommand("what's nearby").action, 'area_awareness');
+  const place = parseCommand("what's around Fort Worth");
+  assert.equal(place.rule, 'around_place');
+  assert.equal(place.args.query, 'Fort Worth');
+  assert.equal(parseCommand('what is a fire perimeter').kind, 'explain');
+});
+
+test('area awareness briefing uses the current or snapped location and does not run a map action', async () => {
+  const ran = [];
+  const router = createCommandRouter({
+    runAction: async (name, args) => {
+      ran.push([name, args]);
+      return { ok: true };
+    },
+    getLocation: async () => ({ lat: 32.75, lon: -97.33, source: 'gps' }),
+    areaAwareness: {
+      around: async ({ lat, lon }) => ({
+        ok: true,
+        say: `Around you. Heat Advisory near ${lat.toFixed(2)}, ${lon.toFixed(2)}.`,
+      }),
+    },
+    snapPlace: async (q) =>
+      q.toLowerCase() === 'haslet'
+        ? { canonical: 'Haslet', lat: 32.97, lon: -97.35 }
+        : null,
+  });
+  const here = await router.handle("Hey Atlas, what's around me");
+  assert.equal(here.status, 'briefed');
+  assert.match(here.say, /Around you/);
+  assert.equal(ran.length, 0);
+  const place = await router.handle("what's around Haslet");
+  assert.equal(place.status, 'briefed');
+  assert.match(place.say, /32\.97/);
+  const missing = await createCommandRouter({
+    runAction: async () => ({ ok: true }),
+  }).handle("what's around me");
+  assert.equal(missing.status, 'unavailable');
+  assert.match(missing.say, /location/);
+});

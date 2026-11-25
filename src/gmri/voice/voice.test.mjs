@@ -214,3 +214,36 @@ test('voice config: off by default, sticky when set, "off" clears', () => {
     null,
   );
 });
+
+test('area awareness briefings are spoken without a confirm step', async () => {
+  const said = [];
+  const executed = [];
+  const loop = createVoiceLoop({
+    transcribe: async () => ({}),
+    router: {
+      async plan() {
+        return {
+          parsed: {
+            ok: true,
+            kind: 'briefing',
+            action: 'area_awareness',
+            args: { here: true },
+          },
+        };
+      },
+      async execute(planned) {
+        executed.push(planned.parsed.action);
+        return { status: 'briefed', say: 'Around you. Heat Advisory.' };
+      },
+    },
+    speak: async (s) => said.push(s),
+  });
+  const r = await loop.onText("Hey Atlas, what's around me");
+  assert.equal(r.type, 'answer');
+  assert.deepEqual(executed, ['area_awareness']);
+  assert.equal(said.at(-1), 'Around you. Heat Advisory.');
+  assert.equal(
+    said.some((s) => /Confirm\?/.test(s)),
+    false,
+  );
+});

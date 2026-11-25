@@ -53,7 +53,9 @@ export function setupVoice({
           // i18n-ignore: spoken GMRI Atlas prototype text (flag-gated), English until translated
           'Hands-free: say "Hey Atlas, ..." then yes or no. Powered by Desert Ant Labs.',
         async start() {
-          const { startMicrophone } = await import('./microphone.js');
+          const { startMicrophone, unlockPlayback } =
+            await import('./microphone.js');
+          await unlockPlayback(doc);
           const listen = async () => {
             mic = await startMicrophone({
               onUtterance: async (wav) => {

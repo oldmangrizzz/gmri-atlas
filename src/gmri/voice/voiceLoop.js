@@ -2,7 +2,7 @@
  * Hands-free voice loop: utterance -> ASR -> plan -> spoken read-back ->
  * spoken yes/no -> execute -> spoken result. No screen or phone needed.
  *
- * A new command must open with the wake word ("Hey GEV ..."), so ordinary
+ * A new command must open with the wake word ("Hey Atlas ..."), so ordinary
  * conversation near the mic never moves the map. While a read-back is
  * pending, the reply ("yes"/"confirm"/"10-4" or "no"/"cancel") needs no wake
  * word. A pending read-back expires after `confirmMs` and is cancelled.
@@ -87,7 +87,7 @@ export function createVoiceLoop({
       return { type: 'ignored' };
     }
     const planned = await router.plan(heard, { agentStamp });
-    if (planned.parsed?.ok) {
+    if (planned.parsed?.ok && planned.parsed.kind !== 'briefing') {
       const mine = { planned, utterance: heard, at: now() };
       pending = mine;
       const text = readBackText({

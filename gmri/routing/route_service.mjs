@@ -2,6 +2,7 @@
 // gev-route: system-state routing service for GEV (local, outside the minds).
 //   GET  /health
 //   GET  /feeds                       -> closures feed status (cached 5 min)
+//   POST /around {lat, lon, radiusKm?}  -> OSINT area briefing (no walk plan)
 //   POST /route {from, to, mode?, at?, agentStamp?}
 //        from/to: place name (DFW gazetteer) or {lat, lon, name}
 // Env: GEV_VALHALLA_URL (default http://127.0.0.1:8813), GEV_ROUTE_PORT (8814),
@@ -19,6 +20,7 @@ import { createTomTomLiveTraffic } from '../../src/gmri/routing/tomtomTraffic.js
 import { createFileBudgetStore } from './tomtomBudgetStore.mjs';
 import { createMapboxLiveTraffic } from '../../src/gmri/routing/mapboxTraffic.js';
 import { createSubQSnapDecider } from '../../src/gmri/subq.js';
+import { createAreaAwareness } from '../../src/gmri/areaAwareness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const rules = validateRules(
@@ -83,6 +85,13 @@ const decider = process.env.SUBQ_API_KEY
   ? createSubQSnapDecider({ apiKey: process.env.SUBQ_API_KEY })
   : null;
 
+const aroundClient = createAreaAwareness({
+  fetchClosures: closures,
+  liveTraffic,
+  congestion,
+  eventsUrl: process.env.GEV_EVENTS_URL || '',
+});
+
 const router = createSystemStateRouter({
   valhallaUrl: process.env.GEV_VALHALLA_URL || 'http://127.0.0.1:8813',
   rules,
@@ -131,6 +140,38 @@ createServer(async (req, res) => {
         status: c.feeds.find((s) => s.id === f.id) || null,
       })),
     });
+  }
+  if (req.method === 'POST' && url.pathname === '/around') {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    let q;
+    try {
+      q = JSON.parse(body || '{}');
+    } catch {
+      return send(res, 400, { error: 'bad json' });
+    }
+    let point =
+      typeof q.lat === 'number' && typeof q.lon === 'number'
+        ? { lat: q.lat, lon: q.lon, name: q.name }
+        : resolvePlace(q.place || q.at || q.query);
+    if (!point)
+      return send(res, 422, {
+        error: 'no location',
+        say: 'I need a location to say what is around you.',
+      });
+    try {
+      const out = await aroundClient.around({
+        lat: point.lat,
+        lon: point.lon,
+        radiusKm: q.radiusKm,
+      });
+      return send(res, 200, out);
+    } catch (error) {
+      return send(res, 502, {
+        error: 'upstream',
+        say: 'Area awareness is not connected.',
+      });
+    }
   }
   if (req.method === 'POST' && url.pathname === '/route') {
     let body = '';

@@ -294,6 +294,36 @@ export function parseCommand(input) {
       viewMode: 'close',
     });
 
+  // --- area awareness (on-demand, around the current place; not a walk) ------
+  if (
+    /^(?:what(?:'s| is|s)?|whats|tell me(?: about)?|brief me(?: on)?)\s+(?:going on |happening )?(?:around|near)(?:\s+me|\s+here|\s+this area|\s+us)?$/.test(
+      text,
+    ) ||
+    /^(?:around me|near me|nearby|what(?:'s| is) nearby)$/.test(text)
+  )
+    return {
+      ok: true,
+      kind: 'briefing',
+      rule: 'around_me',
+      action: 'area_awareness',
+      args: { here: true },
+    };
+  if (
+    (m = text.match(
+      /^(?:what(?:'s| is)|tell me(?: about)?|brief me(?: on)?)\s+(?:going on |happening )?(?:around|near) (.+)$/,
+    ))
+  ) {
+    const place = m[1].replace(/^(?:me|here|this area|us)\s*$/, '').trim();
+    if (place)
+      return {
+        ok: true,
+        kind: 'briefing',
+        rule: 'around_place',
+        action: 'area_awareness',
+        args: { query: keep(place) },
+      };
+  }
+
   // --- explanation: the only path that may reach a language model ------------
   if (
     /^(?:explain|why|what(?:'s| is| are| was)?|who|how come|tell me about|describe|brief me|summari[sz]e)\b/.test(
@@ -318,6 +348,7 @@ export const GRAMMAR_EXAMPLES = Object.freeze([
   ['nearest military aircraft', 'select_nearest_aircraft'],
   ['street view at Sundance Square', 'show_street_level'],
   ['clear the map', 'clear_annotations'],
+  ["what's around me", 'area_awareness'],
   ['stop tracking', 'stop_tracking'],
   ['whole globe', 'zoom_to_globe'],
   ['explain this fire perimeter', 'explain → optional LLM'],

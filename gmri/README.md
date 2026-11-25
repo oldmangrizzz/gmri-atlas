@@ -97,6 +97,22 @@ proxy. DriveTexas is not used (no key).
 on `GET /feeds`. The route service loads a backend only when its env name is
 set in that process.
 
+## Area awareness and phone voice
+
+“Hey Atlas, what’s around me” (or “what’s around &lt;place&gt;” when a place
+is asked for) is an on-demand OSINT briefing around that point: weather and
+NWS alerts, city closures and incidents, TomTom incidents when the key is
+set, USGS earthquakes, optional public events (`GEV_EVENTS_URL`), and
+nearby corridor TCI as an area-level traffic-density signal. It does not
+predict a walk or impose distance, speed, slope, or endurance limits.
+Service: `POST /around` on gev-route, proxied as `POST /api/gmri/around`.
+
+On a phone, open `/?gmri=atlas&gmri_voice=local` or install the Atlas PWA
+(`public/gmri-atlas.webmanifest`). Listen uses the phone microphone
+(push-to-talk); spoken replies play as media after the mic is released so
+iOS can route them over A2DP to paired ELEHEAR Beyond hearing aids. See
+`designs/phone-hearing-aids.md`.
+
 ## Run on the box
 
 ```

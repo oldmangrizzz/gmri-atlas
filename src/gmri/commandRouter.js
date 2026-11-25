@@ -42,6 +42,8 @@ export function createCommandRouter({
   layaThreshold = DEFAULT_LAYA_THRESHOLD,
   snapPlace = null,
   routePlanner = null,
+  getLocation = null,
+  areaAwareness = null,
 } = {}) {
   if (typeof runAction !== 'function')
     throw new TypeError('runAction is required');
@@ -162,6 +164,8 @@ export function createCommandRouter({
     let outcome;
     if (parsed.kind === 'refused') {
       outcome = { status: 'refused', say: planned.say };
+    } else if (parsed.ok && parsed.action === 'area_awareness') {
+      outcome = await briefAround(parsed);
     } else if (parsed.ok) {
       const result = await runAction(parsed.action, parsed.args, {
         signal,
@@ -185,6 +189,49 @@ export function createCommandRouter({
     const started = Date.now();
     const planned = await plan(utterance, { agentStamp, signal });
     return execute(planned, utterance, { agentStamp, signal, started });
+  }
+
+  async function briefAround(parsed) {
+    let point = null;
+    if (parsed.args?.query) {
+      const hit = await snap(parsed.args.query);
+      if (hit && typeof hit.lat === 'number' && typeof hit.lon === 'number')
+        point = { lat: hit.lat, lon: hit.lon, name: hit.canonical };
+    } else if (typeof getLocation === 'function') {
+      try {
+        point = await getLocation();
+      } catch {
+        point = null;
+      }
+    }
+    if (!point)
+      return {
+        status: 'unavailable',
+        say: 'I need a location to say what is around you.',
+      };
+    const lookup = areaAwareness?.around || routePlanner?.around;
+    if (typeof lookup !== 'function')
+      return {
+        status: 'unavailable',
+        say: 'Area awareness is not connected.',
+      };
+    try {
+      const report = await lookup({
+        lat: point.lat,
+        lon: point.lon,
+        name: point.name,
+      });
+      return {
+        status: report?.ok ? 'briefed' : 'unavailable',
+        say: report?.say || 'Area awareness is not connected.',
+        report,
+      };
+    } catch {
+      return {
+        status: 'unavailable',
+        say: 'Area awareness is not connected.',
+      };
+    }
   }
 
   async function parseWithLaya(utterance, signal) {

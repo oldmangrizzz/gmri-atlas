@@ -7,6 +7,8 @@
 
 import { readGmriFeatures, setIntelMode } from './features.js';
 import { ATLAS_OMIT_VIEWS } from './atlasLayout.js';
+import { readCurrentLocation } from './currentLocation.js';
+import { installAtlasPhoneManifest } from './phonePwa.js';
 
 let features;
 const current = () => (features ||= readGmriFeatures());
@@ -55,6 +57,7 @@ async function mountAtlasShell(
     import('./voice/bootVoice.js'),
     import('./atlas.css'),
   ]);
+  installAtlasPhoneManifest(doc);
   const voiceSetup = voiceKit.setupVoice({ doc });
   const voiceCommands = application.getComponents?.().tools?.voiceCommands;
   if (typeof voiceCommands?.runner !== 'function') {
@@ -70,6 +73,8 @@ async function mountAtlasShell(
     laya: voiceSetup.laya,
     snapPlace: voiceSetup.snapPlace,
     routePlanner: voiceSetup.routePlanner,
+    areaAwareness: voiceSetup.routePlanner,
+    getLocation: () => readCurrentLocation({ application }),
     explainer: createSubQSavantExplainer({
       baseUrl: '/api/gmri/subq',
     }),

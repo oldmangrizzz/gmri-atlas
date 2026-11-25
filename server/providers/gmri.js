@@ -8,6 +8,7 @@
  *   POST /api/gmri/speak  -> GEV_TTS_URL/speak   (gmri/voice/tts_service.py)
  *   POST /api/gmri/route  -> GEV_ROUTE_URL/route (gmri/routing/route_service.mjs)
  *   GET  /api/gmri/feeds  -> GEV_ROUTE_URL/feeds
+ *   POST /api/gmri/around -> GEV_ROUTE_URL/around
  *   GET  /api/gmri/subq/status
  *   POST /api/gmri/subq/systemone        -> https://api.subq.ai/v1/systemone
  *   POST /api/gmri/subq/chat/completions -> https://api.subq.ai/v1/chat/completions
@@ -38,6 +39,7 @@ const ROUTES = {
   '/speak': ['GEV_TTS_URL', '/speak', 'POST'],
   '/route': ['GEV_ROUTE_URL', '/route', 'POST'],
   '/feeds': ['GEV_ROUTE_URL', '/feeds', 'GET'],
+  '/around': ['GEV_ROUTE_URL', '/around', 'POST'],
 };
 
 function isLoopback(req) {

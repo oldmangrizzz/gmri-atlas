@@ -51,6 +51,8 @@ export function readBackText(plan) {
       return `Track ${a.query ?? a.target ?? 'that'}. Confirm?`;
     case 'clear_annotations':
       return 'Clear the map. Confirm?';
+    case 'area_awareness':
+      return 'Brief what is around you. Confirm?';
     default:
       return `${String(plan.action).replace(/_/g, ' ')}. Confirm?`;
   }

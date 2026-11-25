@@ -216,3 +216,32 @@ test('gmri proxy: SubQ attaches Bearer and Mapbox tiles attach the token only up
   assert.ok(tileCall.url.includes(`access_token=${MAPBOX}`));
   assert.ok(!tile.headers?.['content-type'] || true);
 });
+
+test('gmri proxy: /around forwards to the route service when configured', async () => {
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push({ url, method: init.method, body: String(init.body || '') });
+    return new Response(
+      JSON.stringify({ ok: true, say: 'Around you. Heat Advisory.' }),
+      { status: 200 },
+    );
+  };
+  const off = createGmriHandler({ env: {}, fetchImpl });
+  assert.equal(
+    (await call(off, { url: '/around', body: '{"lat":32.75,"lon":-97.33}' }))
+      .code,
+    503,
+  );
+  const on = createGmriHandler({
+    env: { GEV_ROUTE_URL: 'http://127.0.0.1:8814' },
+    fetchImpl,
+  });
+  const ok = await call(on, {
+    url: '/around',
+    body: '{"lat":32.75,"lon":-97.33}',
+  });
+  assert.equal(ok.code, 200);
+  assert.equal(JSON.parse(ok.body).ok, true);
+  assert.equal(seen[0].url, 'http://127.0.0.1:8814/around');
+  assert.equal(seen[0].method, 'POST');
+});

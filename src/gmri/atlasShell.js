@@ -293,7 +293,7 @@ export function createAtlasShell({
     name: 'command',
     placeholder:
       // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
-      'Say or type: show me Fort Worth · route from A to B · show fires',
+      "Say or type: what's around me · show me Fort Worth · route from A to B",
     'aria-label': 'Command',
   });
   const send = el(doc, 'button', { type: 'submit', class: 'gmri-send' }, 'Go');

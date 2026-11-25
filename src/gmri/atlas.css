@@ -117,10 +117,16 @@ body.gmri-atlas-mode:not(.gmri-atlas-intel) [data-gev-view='context'] {
 }
 .gmri-voicebar {
   position: absolute;
-  bottom: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   left: 50%;
   transform: translateX(-50%);
-  width: min(720px, calc(100vw - 32px));
+  width: min(
+    720px,
+    calc(
+      100vw - 32px - env(safe-area-inset-left, 0px) -
+        env(safe-area-inset-right, 0px)
+    )
+  );
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 8px;
@@ -153,8 +159,9 @@ body.gmri-atlas-mode:not(.gmri-atlas-intel) [data-gev-view='context'] {
 @media (pointer: coarse) {
   .gmri-listen,
   .gmri-send {
-    min-height: 44px;
-    min-width: 44px;
-    padding: 10px 16px;
+    min-height: 56px;
+    min-width: 88px;
+    padding: 12px 18px;
+    font-size: 1.05rem;
   }
 }

@@ -105,5 +105,15 @@ export function createRouteClient({ url, fetchImpl = globalThis.fetch }) {
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
       return body;
     },
+    async around(q) {
+      const res = await fetchImpl(`${trim(url)}/around`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(q),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      return body;
+    },
   };
 }

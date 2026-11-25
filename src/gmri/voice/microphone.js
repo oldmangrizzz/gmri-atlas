@@ -12,6 +12,23 @@ import { encodeWav16, resampleLinear } from './wav.js';
  * so media (TTS) can go to a paired Bluetooth device (ELEHEAR Beyond uses
  * A2DP for media, HFP for calls). Safari often reroutes to the speaker while
  * getUserMedia is open (WebKit 282939). */
+/** Unlock playback during a user gesture so later TTS can autoplay on iOS. */
+export async function unlockPlayback(doc = globalThis.document) {
+  setAudioSession('playback');
+  const Ctor =
+    doc?.defaultView?.AudioContext ||
+    doc?.defaultView?.webkitAudioContext ||
+    globalThis.AudioContext;
+  if (!Ctor) return;
+  try {
+    const ctx = new Ctor();
+    if (ctx.state === 'suspended') await ctx.resume();
+    await ctx.close();
+  } catch {
+    /* optional */
+  }
+}
+
 export function setAudioSession(kind) {
   const s = globalThis.navigator?.audioSession;
   if (!s) return;
