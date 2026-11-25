@@ -82,6 +82,7 @@ export function setupVoice({
       if (!asr) {
         return {
           loop,
+          listening: false,
           label: 'Type a command, then yes or no to confirm.',
           async start() {},
           stop() {
@@ -90,8 +91,9 @@ export function setupVoice({
         };
       }
       let mic = null;
-      return {
+      const ctl = {
         loop,
+        listening: false,
         label:
           // i18n-ignore: spoken GMRI Atlas prototype text (flag-gated), English until translated
           'Listening: say "Hey Atlas, ..." then yes or no. Powered by Desert Ant Labs.',
@@ -99,6 +101,7 @@ export function setupVoice({
           const { startMicrophone, unlockPlayback } =
             await import('./microphone.js');
           await unlockPlayback(doc);
+          ctl.listening = true;
           const listen = async () => {
             mic = await startMicrophone({
               onUtterance: async (wav) => {
@@ -108,7 +111,7 @@ export function setupVoice({
                 mic?.stop();
                 mic = null;
                 await loop.onAudio(wav);
-                if (!mic) await listen();
+                if (!mic && ctl.listening) await listen();
               },
               onSpeechStart: () => speaker?.stop(),
             });
@@ -116,11 +119,13 @@ export function setupVoice({
           await listen();
         },
         stop() {
+          ctl.listening = false;
           mic?.stop();
           mic = null;
           scene.clear();
         },
       };
+      return ctl;
     },
   };
 }

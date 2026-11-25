@@ -4,6 +4,7 @@ import { readStoredCloudVoiceAuthMode } from './cloudVoiceAuth.js';
 import { isStoppable } from './session.js';
 import { t } from '../i18n/index.js';
 import {
+  refreshCloudKeyPresence,
   runLocalTypedCommand,
   shouldUseLocalTextPipeline,
 } from '../gmri/localText.js';
@@ -91,12 +92,14 @@ export function bindChatControl({ ui, session, onOpen, dataManager }) {
   // never take focus from what the user is typing in.
   // ChatGPT sign-in covers OpenAI voice only; typed chat still uses the key.
   const authNote = () =>
-    ui.state.root.provider === 'openai' &&
-    readStoredCloudVoiceAuthMode() === 'oauth'
-      ? t(
-          'Typed chat uses your OpenAI API key. ChatGPT sign-in covers voice only.',
-        )
-      : '';
+    shouldUseLocalTextPipeline()
+      ? ''
+      : ui.state.root.provider === 'openai' &&
+          readStoredCloudVoiceAuthMode() === 'oauth'
+        ? t(
+            'Typed chat uses your OpenAI API key. ChatGPT sign-in covers voice only.',
+          )
+        : '';
   function open({ focus = true } = {}) {
     leaveChatSettings();
     // Chat replaces voice, a stale voice error included, so the dock stops
@@ -268,6 +271,7 @@ export function bindChatControl({ ui, session, onOpen, dataManager }) {
       aborts.add(abort);
     });
   }
+  void refreshCloudKeyPresence();
   async function submit() {
     const sent = draft;
     const text = sent.trim();
@@ -445,7 +449,8 @@ export function bindChatControl({ ui, session, onOpen, dataManager }) {
     ui.on('chat-suggestion', (text) => {
       setDraft(text);
       preferences.render();
-      void ui.focus(['chatInput']);
+      if (shouldUseLocalTextPipeline()) void submit();
+      else void ui.focus(['chatInput']);
     }),
     ui.on('chat-quick-change', (checked) => preferences.setQuick(checked)),
     // The voice panel's own handler runs first; a second click has just
