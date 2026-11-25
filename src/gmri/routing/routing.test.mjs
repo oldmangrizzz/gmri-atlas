@@ -34,6 +34,8 @@ import {
   excludesForFullClosures,
   fullClosuresNearShapes,
   isHardFullClosure,
+  mentionsAvoidedRoad,
+  pathHonorsHardRules,
 } from './systemStateRouter.js';
 import { bearingDegrees, bufferPolygon, offsetPoint } from './geo.js';
 import { normalizeTomTomIncidents } from './tomtomTraffic.js';
@@ -803,4 +805,216 @@ test('a successful seed avoid is kept if the refine pass fails on exclude_polygo
   assert.equal(out.chosen.label, 'standing-rules');
   assert.deepEqual(out.chosen.via, ['Chisholm Trail Parkway']);
   assert.ok(requests.some((b) => (b.exclude_polygons || []).length));
+});
+
+test('mentionsAvoidedRoad flags I-35 names but not a western US 377', () => {
+  const corridor = {
+    names: [
+      'I 35W TEXpress',
+      'North Freeway',
+      'South Freeway',
+      'North Freeway Frontage Road',
+    ],
+    refs: ['I 35W', 'I 35W;US 377', 'US 377', 'US 287 Bus'],
+  };
+  assert.equal(mentionsAvoidedRoad(['I 35W North'], corridor), true);
+  assert.equal(mentionsAvoidedRoad(['South Freeway'], corridor), true);
+  assert.equal(
+    mentionsAvoidedRoad(['US 377', 'Southwest Loop 820'], corridor),
+    false,
+  );
+  assert.equal(
+    mentionsAvoidedRoad(['Chisholm Trail Parkway', 'I 820'], corridor),
+    false,
+  );
+  const hard = [{ id: 'burleson-haslet-avoid-i35', strength: 'hard' }];
+  assert.equal(
+    pathHonorsHardRules(
+      { shape: [BURLESON, ...WEST, HASLET], via: ['FM 731'] },
+      hard,
+      corridors,
+    ),
+    true,
+  );
+  assert.equal(
+    pathHonorsHardRules(
+      { shape: [BURLESON, ...I35, HASLET], via: ['FM 731'] },
+      hard,
+      corridors,
+    ),
+    false,
+  );
+  assert.equal(
+    pathHonorsHardRules(
+      { shape: [BURLESON, ...WEST, HASLET], via: ['I 35W North'] },
+      hard,
+      corridors,
+    ),
+    false,
+  );
+});
+
+test('router picks a faster I-35-free via over a slower standing-rules path', async () => {
+  const requests = [];
+  const trip = (t) => ({
+    summary: { length: t.km, time: t.min * 60 },
+    legs: [
+      {
+        shape: encode6(t.shape),
+        maneuvers: [{ instruction: 'Go', length: t.km, street_names: t.via }],
+      },
+    ],
+  });
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    const hasVia = (body.locations || []).some((l) => l.type === 'through');
+    const sw =
+      hasVia &&
+      (body.locations || []).some(
+        (l) =>
+          l.type === 'through' &&
+          Math.abs(l.lat - 32.68421) < 1e-4 &&
+          Math.abs(l.lon + 97.41043) < 1e-4,
+      );
+    if (sw)
+      return new Response(
+        JSON.stringify({
+          trip: trip({
+            km: 72.6,
+            min: 56.5,
+            via: ['Chisholm Trail Parkway', 'I 820'],
+            shape: [BURLESON, ...WEST, HASLET],
+          }),
+        }),
+        { status: 200 },
+      );
+    const locs = body.exclude_locations || [];
+    const hasCorridor = (lat) =>
+      locs.some(
+        (e) =>
+          e.heading != null &&
+          Math.abs(e.lon + 97.32) < 0.001 &&
+          Math.abs(e.lat - lat) < 0.001,
+      );
+    const avoiding = hasCorridor(32.7) && hasCorridor(32.8);
+    if (avoiding)
+      return new Response(
+        JSON.stringify({
+          trip: trip({
+            km: 75.1,
+            min: 58.6,
+            via: ['FM 731', 'US 377', 'I 820'],
+            shape: [BURLESON, ...WEST, HASLET],
+          }),
+        }),
+        { status: 200 },
+      );
+    return new Response(
+      JSON.stringify({
+        trip: trip({
+          km: 52.7,
+          min: 31.3,
+          via: ['I 35W North'],
+          shape: [BURLESON, ...I35, HASLET],
+        }),
+      }),
+      { status: 200 },
+    );
+  };
+  const router = createSystemStateRouter({
+    valhallaUrl: 'http://v',
+    rules: validateRules(RULES),
+    corridors,
+    vias: AVOID_VIAS,
+    fetchImpl,
+  });
+  const out = await router.route({ from: BURLESON, to: HASLET });
+  assert.equal(out.status, 'ok');
+  assert.equal(out.chosen.label, 'via-sw-loop-820');
+  assert.deepEqual(out.chosen.via, ['Chisholm Trail Parkway', 'I 820']);
+  assert.equal(out.chosen.km, 72.6);
+  assert.ok(out.ledger.reasonCodes.includes('VIA_CANDIDATES'));
+  assert.ok(!out.ledger.reasonCodes.includes('VIA_FALLBACK'));
+  const stand = out.candidates.find(
+    (c) => c.label === 'standing-rules' && !c.error,
+  );
+  assert.ok(stand);
+  assert.ok(stand.minutes > out.chosen.minutes);
+});
+
+test('a via that still uses I-35 is not eligible even with corridor excludes', async () => {
+  const trip = (t) => ({
+    summary: { length: t.km, time: t.min * 60 },
+    legs: [
+      {
+        shape: encode6(t.shape),
+        maneuvers: [{ instruction: 'Go', length: t.km, street_names: t.via }],
+      },
+    ],
+  });
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    const hasVia = (body.locations || []).some((l) => l.type === 'through');
+    const locs = body.exclude_locations || [];
+    const hasCorridor = (lat) =>
+      locs.some(
+        (e) =>
+          e.heading != null &&
+          Math.abs(e.lon + 97.32) < 0.001 &&
+          Math.abs(e.lat - lat) < 0.001,
+      );
+    const avoiding = hasCorridor(32.7) && hasCorridor(32.8);
+    if (hasVia)
+      return new Response(
+        JSON.stringify({
+          trip: trip({
+            km: 70.9,
+            min: 55.7,
+            via: ['I 35W North', 'South Freeway', 'FM 1187'],
+            shape: [BURLESON, { lat: 32.56, lon: -97.32 }, HASLET],
+          }),
+        }),
+        { status: 200 },
+      );
+    if (avoiding)
+      return new Response(
+        JSON.stringify({
+          trip: trip({
+            km: 75.1,
+            min: 58.6,
+            via: ['FM 731', 'I 820'],
+            shape: [BURLESON, ...WEST, HASLET],
+          }),
+        }),
+        { status: 200 },
+      );
+    return new Response(
+      JSON.stringify({
+        trip: trip({
+          km: 52.7,
+          min: 31.3,
+          via: ['I 35W North'],
+          shape: [BURLESON, ...I35, HASLET],
+        }),
+      }),
+      { status: 200 },
+    );
+  };
+  const router = createSystemStateRouter({
+    valhallaUrl: 'http://v',
+    rules: validateRules(RULES),
+    corridors,
+    vias: AVOID_VIAS,
+    fetchImpl,
+  });
+  const out = await router.route({ from: BURLESON, to: HASLET });
+  assert.equal(out.status, 'ok');
+  assert.equal(out.chosen.label, 'standing-rules');
+  assert.deepEqual(out.chosen.via, ['FM 731', 'I 820']);
+  const sneaks = out.candidates.filter(
+    (c) => c.label.startsWith('via-') && !c.error,
+  );
+  assert.ok(sneaks.length);
+  assert.ok(sneaks.every((c) => c.honorsHard === false));
 });

@@ -88,6 +88,41 @@ function touchesCorridor(shape, corridor) {
   return false;
 }
 
+/**
+ * Street-name / ref check for a hard avoid. Corridor metadata may list
+ * overlapping refs (US 377 on I-35W); those generic US routes are ignored
+ * so a western US 377 / Business 287 path is not rejected. I-35 names and
+ * "North/South Freeway" (I-35W in Fort Worth) still count.
+ */
+export function mentionsAvoidedRoad(streets, corridor) {
+  const blocked = new Set();
+  for (const n of corridor?.names || []) {
+    if (!n || /^US\s/i.test(n)) continue;
+    blocked.add(n.toLowerCase());
+  }
+  for (const r of corridor?.refs || []) {
+    if (!r || /^US\s/i.test(r)) continue;
+    blocked.add(r.toLowerCase());
+  }
+  for (const s of streets || []) {
+    const sl = String(s).toLowerCase();
+    if (blocked.has(sl)) return true;
+    if (/\bi[\s-]*35w?\b/.test(sl)) return true;
+  }
+  return false;
+}
+
+/** True when the trip does not use any hard-avoid corridor or I-35-style name. */
+export function pathHonorsHardRules(summary, hard, corridors) {
+  if (!hard?.length) return true;
+  for (const rule of hard) {
+    const corridor = corridors[rule.id];
+    if (touchesCorridor(summary?.shape, corridor)) return false;
+    if (mentionsAvoidedRoad(summary?.via, corridor)) return false;
+  }
+  return true;
+}
+
 /** Verified full road closure with line geometry (enough to snap a heading). */
 export function isHardFullClosure(item) {
   return (
@@ -387,7 +422,8 @@ export function createSystemStateRouter({
         );
         candidates.push({
           label: t.label,
-          honorsHard: p.honorsHard,
+          honorsHard:
+            Boolean(p.honorsHard) && pathHonorsHardRules(s, hard, corridors),
           ...s,
           penaltyMinutes: applied.penalty,
           congestionMinutes: applied.cong.minutes,
@@ -512,7 +548,10 @@ export function createSystemStateRouter({
       });
     }
 
-    if (hard.length && !honorsHardOk()) {
+    // Always score named/west vias against the seed avoid so a better
+    // I-35-free path (e.g. Chisholm Trail) can win. Use rule excludes
+    // only — metro/path closure polygons can blank a good via.
+    if (hard.length) {
       for (const v of viaListFor(hard, from, to, corridors, viasByRule)) {
         usedVia = true;
         await runPlan({
@@ -526,13 +565,11 @@ export function createSystemStateRouter({
                 { lat: to.lat, lon: to.lon },
               ],
             },
-            [...closureLocs, ...ruleEx],
-            closurePolys,
+            ruleEx,
+            [],
           ),
           honorsHard: true,
-          skipIds: new Set(nearbyAvoid.map((c) => c.id)),
         });
-        if (honorsHardOk()) break;
       }
     }
 
@@ -664,7 +701,14 @@ export function createSystemStateRouter({
               ? ['SUBQ_FALLBACK']
               : []),
           ...(usedAlternates ? ['VALHALLA_ALTERNATES'] : []),
-          ...(usedVia ? ['VIA_FALLBACK'] : []),
+          ...(usedVia ? ['VIA_CANDIDATES'] : []),
+          ...(usedVia &&
+          chosen?.label?.startsWith('via-') &&
+          !candidates.some(
+            (c) => c.label === 'standing-rules' && !c.error && c.honorsHard,
+          )
+            ? ['VIA_FALLBACK']
+            : []),
         ]),
       ],
     };
