@@ -13,6 +13,11 @@ import {
   readVoiceConfig,
 } from './services.js';
 import { createVoiceLoop } from './voiceLoop.js';
+import {
+  createSpeakerClient,
+  createSpeakerGate,
+  readSpeakerConfig,
+} from './speakerVerify.js';
 
 export function setupVoice({
   doc = globalThis.document,
@@ -21,6 +26,22 @@ export function setupVoice({
   const asr = config.asr ? createAsrClient({ url: config.asr }) : null;
   const tts = config.tts ? createTtsClient({ url: config.tts }) : null;
   const route = config.route ? createRouteClient({ url: config.route }) : null;
+  const speakerCfg = readSpeakerConfig();
+  const speakerGate =
+    speakerCfg.enabled && speakerCfg.url
+      ? createSpeakerGate({
+          client: createSpeakerClient({ url: speakerCfg.url }),
+        })
+      : null;
+  // Check enrollment at call time so a just-finished enroll starts gating
+  // in this same session. Unenrolled (or flag-off) traffic is unchanged.
+  const verifySpeaker = speakerGate
+    ? async (wav) => {
+        if (!speakerGate.isEnrolled()) return { ok: true, skipped: true };
+        return speakerGate.verify(wav);
+      }
+    : null;
+  const enrollSpeaker = speakerGate ? (wavs) => speakerGate.enroll(wavs) : null;
   let speaker = null;
   const speak = tts
     ? async (text) => {
@@ -34,6 +55,7 @@ export function setupVoice({
     laya: config.laya
       ? createLayaIntentClassifier({ baseUrl: config.laya })
       : null,
+    speaker: speakerGate,
     snapPlace: asr ? (text) => asr.snap(text) : null,
     routePlanner: route,
     speak,
@@ -45,6 +67,8 @@ export function setupVoice({
         router,
         speak: speak || (async () => {}),
         onEvent,
+        verifySpeaker,
+        enrollSpeaker,
       });
       let mic = null;
       return {

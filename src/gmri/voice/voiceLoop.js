@@ -12,6 +12,15 @@
 
 import { hasWakeWord } from '../commandGrammar.js';
 import { confirmationOf, readBackText } from './readBack.js';
+import {
+  ENROLL_CANCELLED,
+  ENROLL_DONE,
+  ENROLL_PROMPT,
+  MIN_ENROLL_UTTERANCES,
+  UNVERIFIED_NOTICE,
+  enrollProgressNotice,
+  isEnrollCommand,
+} from './speakerVerify.js';
 
 /**
  * @param {object} d
@@ -29,8 +38,11 @@ export function createVoiceLoop({
   confirmMs = 10000,
   requireWake = true,
   now = () => Date.now(),
+  verifySpeaker = null,
+  enrollSpeaker = null,
 } = {}) {
   let pending = null; // {planned, utterance, at}
+  let enrolling = null; // { wavs: Uint8Array[] }
   let busy = Promise.resolve();
 
   async function say(text) {
@@ -82,9 +94,27 @@ export function createVoiceLoop({
       pending = null; // a fresh wake-word command replaces the pending one
     }
 
+    if (enrolling) {
+      if (confirmationOf(heard) === 'no') {
+        enrolling = null;
+        onEvent({ type: 'enroll_cancelled' });
+        await say(ENROLL_CANCELLED);
+        return { type: 'enroll_cancelled' };
+      }
+      // i18n-ignore: spoken GMRI Atlas prototype text (flag-gated), English until translated
+      await say('Please speak the phrase.');
+      return { type: 'enroll_need_audio' };
+    }
     if (requireWake && !hasWakeWord(heard)) {
       onEvent({ type: 'ignored', text: heard });
       return { type: 'ignored' };
+    }
+    if (enrollSpeaker && isEnrollCommand(heard)) {
+      pending = null;
+      enrolling = { wavs: [] };
+      onEvent({ type: 'enroll_start' });
+      await say(ENROLL_PROMPT);
+      return { type: 'enroll_start' };
     }
     const planned = await router.plan(heard, { agentStamp });
     if (planned.notice) await say(planned.notice);
@@ -115,6 +145,51 @@ export function createVoiceLoop({
       busy = busy.then(async () => {
         try {
           const { text } = await transcribe(wav);
+          const heard = String(text || '').trim();
+
+          if (enrolling) {
+            onEvent({ type: 'heard', text: heard });
+            if (confirmationOf(heard) === 'no') {
+              enrolling = null;
+              onEvent({ type: 'enroll_cancelled' });
+              await say(ENROLL_CANCELLED);
+              return { type: 'enroll_cancelled' };
+            }
+            if (!heard) return { type: 'empty' };
+            enrolling.wavs.push(wav);
+            const collected = enrolling.wavs.length;
+            onEvent({
+              type: 'enroll_progress',
+              collected,
+              need: MIN_ENROLL_UTTERANCES,
+            });
+            if (collected >= MIN_ENROLL_UTTERANCES) {
+              const clips = enrolling.wavs;
+              enrolling = null;
+              await enrollSpeaker(clips);
+              onEvent({ type: 'enrolled', utterances: clips.length });
+              await say(ENROLL_DONE);
+              return { type: 'enrolled', utterances: clips.length };
+            }
+            await say(enrollProgressNotice(collected));
+            return {
+              type: 'enroll_progress',
+              collected,
+              need: MIN_ENROLL_UTTERANCES,
+            };
+          }
+
+          const needsGate = Boolean(pending) || (heard && hasWakeWord(heard));
+          // A failed verify is spoken; it never silently drops a command
+          // (including a life-safety one) or a pending yes/10-4.
+          if (verifySpeaker && needsGate) {
+            const verdict = await verifySpeaker(wav);
+            if (verdict && verdict.ok === false) {
+              onEvent({ type: 'unverified', score: verdict.score });
+              await say(UNVERIFIED_NOTICE);
+              return { type: 'unverified', score: verdict.score };
+            }
+          }
           return await onText(text);
         } catch (error) {
           onEvent({

@@ -289,3 +289,30 @@ test('gmri proxy: Laya System One is off unless GEV_LAYA_URL is set', async () =
   assert.equal(seen[1].url, 'http://192.168.7.205:8473/v1/systemone');
   assert.equal(seen[1].method, 'POST');
 });
+
+test('gmri proxy: speaker service is off unless GEV_SPEAKER_URL is set', async () => {
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push({ url, method: init.method });
+    return new Response(
+      JSON.stringify({ ok: true, dim: 192, threshold: 0.4 }),
+      {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      },
+    );
+  };
+  const off = createGmriHandler({ env: {}, fetchImpl });
+  assert.equal(
+    (await call(off, { url: '/speaker/health', method: 'GET' })).code,
+    503,
+  );
+  const on = createGmriHandler({
+    env: { GEV_SPEAKER_URL: 'http://127.0.0.1:8815/' },
+    fetchImpl,
+  });
+  const ok = await call(on, { url: '/speaker/health', method: 'GET' });
+  assert.equal(ok.code, 200);
+  assert.equal(seen[0].url, 'http://127.0.0.1:8815/health');
+  assert.equal(seen[0].method, 'GET');
+});

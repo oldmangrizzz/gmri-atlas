@@ -12,6 +12,9 @@
  *   GET  /api/gmri/laya/info     -> GEV_LAYA_URL/info
  *   GET  /api/gmri/v1/models     -> GEV_LAYA_URL/v1/models
  *   POST /api/gmri/v1/systemone  -> GEV_LAYA_URL/v1/systemone
+ *   GET  /api/gmri/speaker/health -> GEV_SPEAKER_URL/health
+ *   POST /api/gmri/speaker/embed  -> GEV_SPEAKER_URL/embed
+ *   POST /api/gmri/speaker/verify -> GEV_SPEAKER_URL/verify
  *   GET  /api/gmri/subq/status
  *   POST /api/gmri/subq/systemone        -> https://api.subq.ai/v1/systemone
  *   POST /api/gmri/subq/chat/completions -> https://api.subq.ai/v1/chat/completions
@@ -46,6 +49,9 @@ const ROUTES = {
   '/laya/info': ['GEV_LAYA_URL', '/info', 'GET'],
   '/v1/models': ['GEV_LAYA_URL', '/v1/models', 'GET'],
   '/v1/systemone': ['GEV_LAYA_URL', '/v1/systemone', 'POST'],
+  '/speaker/health': ['GEV_SPEAKER_URL', '/health', 'GET'],
+  '/speaker/embed': ['GEV_SPEAKER_URL', '/embed', 'POST'],
+  '/speaker/verify': ['GEV_SPEAKER_URL', '/verify', 'POST'],
 };
 
 function isLoopback(req) {
