@@ -366,7 +366,8 @@ test('system-state router takes the slower route when a standing rule forbids th
   assert.equal(out.status, 'ok');
   assert.equal(out.chosen.label, 'standing-rules');
   assert.deepEqual(out.chosen.via, ['FM 731', 'I 820']);
-  assert.match(out.say, /avoid 35 at all costs/);
+  assert.match(out.say, /avoiding I-35/);
+  assert.match(out.say, /via /);
   assert.match(out.say, /adds about 27 minutes/);
   assert.equal(out.ledger.agentStamp, 'grizz-voice');
   assert.equal(out.ledger.departLocal, 'wed 17:00 (America/Chicago)');
@@ -394,7 +395,7 @@ test('system-state router refuses rather than breaking a hard rule', async () =>
   const out = await router.route({ from: BURLESON, to: HASLET });
   assert.equal(out.status, 'no_route');
   assert.equal(out.chosen, null);
-  assert.match(out.say, /keeps your rule/);
+  assert.match(out.say, /that avoids I-35/);
 });
 
 test('soft rules and incidents on the route add penalty minutes and can flip the choice', async () => {

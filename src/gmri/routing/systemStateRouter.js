@@ -30,6 +30,7 @@ import {
   matchCandidateToGeometry,
 } from './mapboxTraffic.js';
 import { applyRouteDecision, routeDecisionQuestions } from '../subq.js';
+import { speakNoRoute, speakRoute } from './routeSpeech.js';
 
 // Used only when an incident has no delaySeconds (city feeds without a delay field).
 const DEFAULT_PENALTY_MINUTES = {
@@ -719,31 +720,32 @@ export function createSystemStateRouter({
         chosen: null,
         candidates,
         ledger,
-        say: rule
-          ? `No route from ${from.name || 'start'} to ${to.name || 'destination'} that keeps your rule: ${rule.reason}`
-          : `No route found from ${from.name || 'start'} to ${to.name || 'destination'}.`,
+        say: speakNoRoute({
+          fromName: from.name,
+          toName: to.name,
+          hard,
+          corridors,
+        }),
       };
     }
     const fastest = candidates.find(
       (c) => c.label === 'unconstrained' && !c.error,
     );
-    const because = [
-      ...hard.map((r) => r.reason),
-      ...chosen.reasons.map((r) => r.reason || r.text),
-    ];
     const extra =
       fastest && chosen !== fastest
         ? Math.round(chosen.minutes - fastest.minutes)
         : 0;
-    const say =
-      (warn ? 'Warning. ' : '') +
-      `Route ${from.name || ''} to ${to.name || ''}: ${Math.round(chosen.km)} kilometers, about ${Math.round(chosen.minutes)} minutes` +
-      (chosen.via.length ? ` via ${chosen.via.slice(0, 3).join(', ')}` : '') +
-      '.' +
-      (because.length ? ` ${because[0]}` : '') +
-      (extra > 0
-        ? ` That adds about ${extra} minutes over the direct route.`
-        : '');
+    const say = speakRoute({
+      fromName: from.name,
+      toName: to.name,
+      km: chosen.km,
+      minutes: chosen.minutes,
+      maneuvers: chosen.maneuvers,
+      hard,
+      corridors,
+      warn,
+      extraMinutes: extra,
+    });
     return {
       status: 'ok',
       chosen,
