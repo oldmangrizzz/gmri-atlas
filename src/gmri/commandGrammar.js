@@ -178,7 +178,7 @@ export function parseCommand(input) {
   }
   if (
     (m = text.match(
-      /^(?:route|directions|navigate|get directions|how do i get|take me)\b\s*(.*)$/,
+      /^(?:route|directions|navigate|get directions|how do i get|take me|drive)\b\s*(.*)$/,
     ))
   ) {
     const mode = routeMode(m[1]);

@@ -557,6 +557,25 @@ function mapLayaChoice(choice, text) {
       return parseCommand(
         rest ? `nearest aircraft ${rest}` : 'nearest aircraft',
       );
+    case 'navigate':
+    case 'drive':
+    case 'take me': {
+      const local = parseCommand(text);
+      if (local.kind !== 'no_match') return local;
+      return parseCommand(`route ${rest}`.trim());
+    }
+    case 'turn off':
+    case 'hide':
+    case 'turn on':
+    case 'show layer': {
+      const local = parseCommand(text);
+      if (local.action === 'set_layer_visibility') return local;
+      const prefixed = parseCommand(
+        `${choice === 'show layer' ? 'show' : choice} ${rest}`.trim(),
+      );
+      if (prefixed.kind !== 'no_match') return prefixed;
+      return local.kind !== 'no_match' ? local : parseCommand(text);
+    }
     case 'fly the route':
       return parseCommand(rest ? `fly the route ${rest}` : 'fly the route');
     case 'stop tracking':

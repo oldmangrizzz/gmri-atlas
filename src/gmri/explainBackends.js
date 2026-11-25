@@ -79,14 +79,19 @@ export function createChatCompletionsExplainer({
  * apostrophe in "what's around me" as a cue to pick none.
  */
 export const LAYA_INTENT_CRITERIA = Object.freeze({
-  'show me': 'go to or look at a place',
-  'turn on': 'show a data layer',
-  'turn off': 'hide a data layer',
-  route: 'directions between places',
+  'show me':
+    'go to or look at a named place on the map, not a data layer. Examples: show me Fort Worth, go to Dallas, look at Haslet',
+  'turn on':
+    'show or turn on a data layer such as traffic or earthquakes. Examples: turn on traffic, show earthquakes',
+  'turn off':
+    'hide or turn off a data layer. Examples: turn off traffic, hide earthquakes, turn traffic off',
+  route:
+    'directions, navigate, drive, or take me to a place. Examples: route to Haslet, navigate to Haslet, drive to Dallas, take me to Fort Worth, directions to Dallas',
   'zoom in': 'move the camera closer',
-  'zoom out': 'move the camera away',
+  'zoom out': 'move the camera away. Examples: zoom out, zoom out a bit',
   track: 'follow an aircraft, ship or object',
-  'clear the map': 'remove drawings and routes',
+  'clear the map':
+    'remove drawings and routes. Examples: clear the map, clear the drawings',
   'around me':
     "a briefing of what is nearby. Examples: what's around me, what's going on around here, anything near me, area check, what's nearby, around me, what's around a place",
   'stop tracking': 'stop following a tracked object',
@@ -115,22 +120,122 @@ export const LAYA_AROUND_CRITERIA = Object.freeze({
 export const LAYA_AROUND_INSTRUCTIONS =
   'Is this an area briefing (what is nearby or going on around the speaker or a place), or something else?';
 
+/**
+ * Close-call aliases. Short labels that match how people say the command
+ * (navigate / drive / take me / hide / show layer / street view / zoom out)
+ * score more reliably than the long verb list. Mapped back to a grammar verb
+ * only when the utterance also contains the matching words.
+ */
+export const LAYA_ALIAS_CRITERIA = Object.freeze({
+  navigate: 'navigate to a place',
+  drive: 'drive to a place',
+  'take me': 'take me to a place',
+  hide: 'hide a data layer such as earthquakes or traffic',
+  'show layer':
+    'show a data layer such as earthquakes or traffic, not a named place',
+  'street view': 'street view or street-level imagery',
+  'zoom in': 'zoom in, not zoom out',
+  'zoom out': 'zoom out, not zoom in',
+  other: 'anything else',
+});
+
+export const LAYA_ALIAS_INSTRUCTIONS =
+  'Pick the command if the utterance is one of these exact kinds. Otherwise other.';
+
+export const LAYA_ALIAS_TO_VERB = Object.freeze({
+  navigate: 'route',
+  drive: 'route',
+  'take me': 'route',
+  hide: 'turn off',
+  'show layer': 'turn on',
+  'street view': 'street view',
+  'zoom in': 'zoom in',
+  'zoom out': 'zoom out',
+});
+
+export const LAYA_BOOL_QUESTIONS = Object.freeze({
+  is_show_place: {
+    type: 'bool',
+    instructions:
+      'Is this a request to go to or look at a named place on the map, and not a data layer or directions?',
+  },
+  is_route: {
+    type: 'bool',
+    instructions:
+      'Is this a request for directions, or to navigate, drive, or be taken to a place? Not a request to fly or play a route already on the map.',
+  },
+  is_layer_off: {
+    type: 'bool',
+    instructions:
+      'Is this a request to hide or turn off a data layer such as traffic or earthquakes?',
+  },
+  is_layer_on: {
+    type: 'bool',
+    instructions:
+      'Is this a request to show or turn on a data layer such as traffic or earthquakes, not show a named place?',
+  },
+});
+
 export const LAYA_AROUND_MIN_CONFIDENCE = 0.6;
 
+function aliasAllowed(alias, utterance) {
+  const text = String(utterance || '');
+  switch (alias) {
+    case 'navigate':
+      return /\bnavigate\b/i.test(text);
+    case 'drive':
+      return /\bdrive\b/i.test(text);
+    case 'take me':
+      return /\btake me\b/i.test(text);
+    case 'hide':
+      return /\bhide\b/i.test(text);
+    case 'show layer':
+      return (
+        /\bshow\b/i.test(text) &&
+        !/\bshow me\b/i.test(text) &&
+        !/\bwhole\s+(?:earth|globe|world)\b/i.test(text)
+      );
+    case 'street view':
+      return /\bstreet\s+(?:view|level)\b/i.test(text);
+    case 'zoom in':
+      return /\bzoom in\b/i.test(text);
+    case 'zoom out':
+      return /\bzoom out\b/i.test(text);
+    default:
+      return false;
+  }
+}
+
+function numConf(ans) {
+  return Number(ans?.confidence ?? ans?.answer_confidence ?? 0);
+}
+
+function noulTrue(ans, min) {
+  const p = Number(
+    ans?.noul ?? (ans?.bool === true ? 1 : ans?.bool === false ? 0 : NaN),
+  );
+  return Number.isFinite(p) && p >= min ? p : 0;
+}
+
+function confidentVerb(choice, p, min) {
+  return Boolean(choice && choice !== 'none' && choice !== 'other' && p >= min);
+}
+
 /**
- * Prefer the around-me / area-check pick when it clears the confidence floor;
- * otherwise use the full intent pick (including none).
+ * Two-stage pick: around-me gate, then a confident intent verb, then
+ * close-call alias labels and per-verb bools when intent is none or weak.
  */
 export function pickLayaAnswers(
   answers = {},
-  { aroundMin = LAYA_AROUND_MIN_CONFIDENCE } = {},
+  { aroundMin = LAYA_AROUND_MIN_CONFIDENCE, utterance = '' } = {},
 ) {
   const around = answers.around || {};
   const intent = answers.intent || {};
+  const alias = answers.alias || {};
   const aroundChoice = String(around.choice || '');
-  const aroundP = Number(around.confidence ?? around.answer_confidence ?? 0);
+  const aroundP = numConf(around);
   const intentChoice = intent.choice ?? 'none';
-  const intentP = Number(intent.confidence ?? intent.answer_confidence ?? 0);
+  const intentP = numConf(intent);
   const isAround =
     aroundChoice === 'around me' || aroundChoice === 'area check';
   const aroundOk = isAround && Number.isFinite(aroundP) && aroundP >= aroundMin;
@@ -144,6 +249,39 @@ export function pickLayaAnswers(
   if (aroundOk && !noneWins) {
     return { choice: 'around me', confidence: aroundP };
   }
+  const aliasChoice = String(alias.choice || '');
+  const aliasP = numConf(alias);
+  // Close-call: "zoom out a bit" is often scored as zoom in. Trust the
+  // zoom-out alias only when the utterance actually says "zoom out".
+  if (
+    intentChoice === 'zoom in' &&
+    aliasChoice === 'zoom out' &&
+    aliasP >= aroundMin &&
+    aliasAllowed('zoom out', utterance)
+  ) {
+    return { choice: 'zoom out', confidence: aliasP };
+  }
+  if (confidentVerb(intentChoice, intentP, aroundMin)) {
+    return {
+      choice: intentChoice,
+      confidence: Number.isFinite(intentP) ? intentP : 0,
+    };
+  }
+
+  const verb = LAYA_ALIAS_TO_VERB[aliasChoice];
+  if (verb && aliasP >= aroundMin && aliasAllowed(aliasChoice, utterance)) {
+    return { choice: verb, confidence: aliasP };
+  }
+
+  const offP = noulTrue(answers.is_layer_off, aroundMin);
+  if (offP) return { choice: 'turn off', confidence: offP };
+  const onP = noulTrue(answers.is_layer_on, aroundMin);
+  const showP = noulTrue(answers.is_show_place, aroundMin);
+  const routeP = noulTrue(answers.is_route, aroundMin);
+  if (onP && onP >= showP) return { choice: 'turn on', confidence: onP };
+  if (routeP && routeP >= showP) return { choice: 'route', confidence: routeP };
+  if (showP) return { choice: 'show me', confidence: showP };
+
   return {
     choice: intentChoice,
     confidence: Number.isFinite(intentP) ? intentP : 0,
@@ -159,15 +297,15 @@ export function isLayaUnreachable(error) {
  * Laya System One client (POST /v1/systemone). The live sidecar on dottie-laya
  * (`dottie-laya.service` in CT115 / dottie-memory) serves GET /info,
  * GET /v1/models, POST /v1/systemone and POST /judge on 127.0.0.1:8473.
- * Asks two `choice` questions in one call: a short area-awareness gate and
- * the full command list. commandRouter maps the pick to a GEV action; Laya
- * does not invent arguments.
+ * Asks an around-me gate, the full command list, short alias labels for
+ * close-call verbs, and per-verb bools in one call. commandRouter maps the
+ * pick to a GEV action; Laya does not invent arguments.
  */
 export function createLayaIntentClassifier({
   baseUrl = 'http://127.0.0.1:8473',
   model = 'english',
   fetchImpl = globalThis.fetch,
-  timeoutMs = 8000,
+  timeoutMs = 12000,
 } = {}) {
   const criteria = LAYA_INTENT_CRITERIA;
   const aroundCriteria = LAYA_AROUND_CRITERIA;
@@ -197,6 +335,12 @@ export function createLayaIntentClassifier({
                   instructions: 'Which map command does the utterance express?',
                   criteria,
                 },
+                alias: {
+                  type: 'choice',
+                  instructions: LAYA_ALIAS_INSTRUCTIONS,
+                  criteria: LAYA_ALIAS_CRITERIA,
+                },
+                ...LAYA_BOOL_QUESTIONS,
               },
             }),
           },
@@ -207,7 +351,7 @@ export function createLayaIntentClassifier({
           throw err;
         }
         const body = await res.json();
-        return pickLayaAnswers(body?.answers ?? {});
+        return pickLayaAnswers(body?.answers ?? {}, { utterance });
       } catch (error) {
         if (error && error.unreachable) throw error;
         const err = new Error(error?.message || 'laya unreachable');

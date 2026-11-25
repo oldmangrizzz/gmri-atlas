@@ -14,6 +14,7 @@ import {
   createLayaIntentClassifier,
   isLayaUnreachable,
   LAYA_AROUND_CRITERIA,
+  LAYA_ALIAS_CRITERIA,
   LAYA_INTENT_CRITERIA,
   pickLayaAnswers,
 } from './explainBackends.js';
@@ -51,6 +52,20 @@ test('show/hide layers resolve through the GEV voice manifest', () => {
     enabled: false,
   });
   assert.equal(resolveLayer('the earthquake layer'), 'earthquakes');
+});
+
+test('navigate, drive, and take me to are routes, not fly-to', () => {
+  for (const phrase of [
+    'navigate to Haslet',
+    'drive to Dallas',
+    'take me to Fort Worth',
+  ]) {
+    const r = parseCommand(phrase);
+    assert.equal(r.ok, false, phrase);
+    assert.equal(r.kind, 'clarify', phrase);
+    assert.equal(r.rule, 'route_to', phrase);
+    assert.equal(r.partial?.toTarget, phrase.split(' to ')[1], phrase);
+  }
 });
 
 test('routes map to annotate_map route with mode', () => {
@@ -204,6 +219,11 @@ test('backends speak local wire formats (no vendor default)', async () => {
     seen[1].questions.around.criteria['area check'],
     LAYA_AROUND_CRITERIA['area check'],
   );
+  assert.equal(
+    seen[1].questions.alias.criteria.navigate,
+    LAYA_ALIAS_CRITERIA.navigate,
+  );
+  assert.equal(seen[1].questions.is_route.type, 'bool');
   assert.ok(seen[1].questions.intent.criteria.explain);
   const down = createLayaIntentClassifier({
     fetchImpl: async () => {
@@ -270,6 +290,139 @@ test('pickLayaAnswers prefers a confident around-me or area-check gate', () => {
       intent: { choice: 'none', confidence: 0.8 },
     }),
     { choice: 'around me', confidence: 0.89 },
+  );
+});
+
+test('pickLayaAnswers uses word-gated aliases and bools when intent is weak', () => {
+  assert.deepEqual(
+    pickLayaAnswers(
+      {
+        around: { choice: 'other', confidence: 0.61 },
+        intent: { choice: 'none', confidence: 0.39 },
+        alias: { choice: 'navigate', confidence: 1 },
+      },
+      { utterance: 'navigate to Haslet' },
+    ),
+    { choice: 'route', confidence: 1 },
+  );
+  assert.deepEqual(
+    pickLayaAnswers(
+      {
+        around: { choice: 'other', confidence: 0.82 },
+        intent: { choice: 'none', confidence: 0.78 },
+        alias: { choice: 'drive', confidence: 1 },
+      },
+      { utterance: 'drive to Dallas' },
+    ),
+    { choice: 'route', confidence: 1 },
+  );
+  // "go to Dallas" must not become route just because alias said drive.
+  assert.deepEqual(
+    pickLayaAnswers(
+      {
+        around: { choice: 'other', confidence: 0.69 },
+        intent: { choice: 'none', confidence: 0.38 },
+        alias: { choice: 'drive', confidence: 0.7 },
+        is_show_place: { noul: 0.75 },
+        is_route: { noul: 0.41 },
+      },
+      { utterance: 'go to Dallas' },
+    ),
+    { choice: 'show me', confidence: 0.75 },
+  );
+  assert.deepEqual(
+    pickLayaAnswers(
+      {
+        around: { choice: 'other', confidence: 0.7 },
+        intent: { choice: 'none', confidence: 0.58 },
+        alias: { choice: 'other', confidence: 0.25 },
+        is_show_place: { noul: 0.68 },
+        is_route: { noul: 0.23 },
+      },
+      { utterance: 'show me Fort Worth' },
+    ),
+    { choice: 'show me', confidence: 0.68 },
+  );
+  assert.deepEqual(
+    pickLayaAnswers(
+      {
+        around: { choice: 'around me', confidence: 0.48 },
+        intent: { choice: 'none', confidence: 0.67 },
+        alias: { choice: 'hide', confidence: 1 },
+      },
+      { utterance: 'hide earthquakes' },
+    ),
+    { choice: 'turn off', confidence: 1 },
+  );
+  assert.deepEqual(
+    pickLayaAnswers(
+      {
+        around: { choice: 'around me', confidence: 0.47 },
+        intent: { choice: 'none', confidence: 0.63 },
+        alias: { choice: 'show layer', confidence: 0.98 },
+      },
+      { utterance: 'show earthquakes' },
+    ),
+    { choice: 'turn on', confidence: 0.98 },
+  );
+  assert.deepEqual(
+    pickLayaAnswers(
+      {
+        around: { choice: 'other', confidence: 0.67 },
+        intent: { choice: 'street view', confidence: 0.38 },
+        alias: { choice: 'street view', confidence: 0.9 },
+      },
+      { utterance: 'street view' },
+    ),
+    { choice: 'street view', confidence: 0.9 },
+  );
+  // Confident zoom-in intent is kept even if the zoom-out alias is confused.
+  assert.deepEqual(
+    pickLayaAnswers(
+      {
+        around: { choice: 'other', confidence: 0.45 },
+        intent: { choice: 'zoom in', confidence: 1 },
+        alias: { choice: 'zoom out', confidence: 0.98 },
+      },
+      { utterance: 'zoom in' },
+    ),
+    { choice: 'zoom in', confidence: 1 },
+  );
+  assert.deepEqual(
+    pickLayaAnswers(
+      {
+        around: { choice: 'other', confidence: 0.49 },
+        intent: { choice: 'zoom in', confidence: 0.65 },
+        alias: { choice: 'zoom out', confidence: 1 },
+      },
+      { utterance: 'zoom out a bit' },
+    ),
+    { choice: 'zoom out', confidence: 1 },
+  );
+  assert.deepEqual(
+    pickLayaAnswers(
+      {
+        around: { choice: 'other', confidence: 0.44 },
+        intent: { choice: 'none', confidence: 0.33 },
+        alias: { choice: 'other', confidence: 0.4 },
+        is_layer_off: { noul: 0.76 },
+      },
+      { utterance: 'turn traffic off' },
+    ),
+    { choice: 'turn off', confidence: 0.76 },
+  );
+  // Confident whole-globe intent beats a "show layer" alias.
+  assert.deepEqual(
+    pickLayaAnswers(
+      {
+        around: { choice: 'other', confidence: 0.45 },
+        intent: { choice: 'whole globe', confidence: 0.72 },
+        alias: { choice: 'show layer', confidence: 0.71 },
+        is_show_place: { noul: 0.73 },
+      },
+      { utterance: 'show the whole earth' },
+    ),
+    { choice: 'whole globe', confidence: 0.72 },
   );
 });
 
@@ -375,6 +528,19 @@ test('Laya maps a confident around-me pick to area awareness', async () => {
     assert.equal(hit.via, 'laya', phrase);
     assert.equal(hit.parsed.action, 'area_awareness', phrase);
     assert.equal(hit.parsed.args.here, true, phrase);
+  }
+});
+
+test('Laya turn-off / hide picks still parse hide earthquakes', async () => {
+  for (const choice of ['turn off', 'hide']) {
+    const router = createCommandRouter({
+      runAction: async () => ({ ok: true }),
+      laya: { choose: async () => ({ choice, confidence: 0.9 }) },
+    });
+    const r = await router.plan('hide earthquakes');
+    assert.equal(r.via, 'laya', choice);
+    assert.equal(r.parsed.action, 'set_layer_visibility', choice);
+    assert.equal(r.parsed.args.enabled, false, choice);
   }
 });
 
