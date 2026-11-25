@@ -310,7 +310,7 @@ export function createSystemStateRouter({
     let closurePolys = [];
     let excludedIds = new Set();
 
-    const scoreReasons = (s) => {
+    const scoreReasons = (s, skipIds = excludedIds) => {
       const reasons = [];
       let penalty = 0;
       for (const rule of soft)
@@ -323,7 +323,7 @@ export function createSystemStateRouter({
           });
         }
       for (const c of located) {
-        if (excludedIds.has(c.id)) continue;
+        if (skipIds.has(c.id)) continue;
         if (c.kind !== 'incident' && c.kind !== 'closure') continue;
         if (!nearRoute(c, s.shape, NEAR_ROUTE_KM)) continue;
         const m = incidentPenaltyMinutes(c, penalties);
@@ -379,7 +379,7 @@ export function createSystemStateRouter({
       for (const t of trips) {
         if (!t.trip?.summary) continue;
         const s = summarize(t.trip);
-        const scored = scoreReasons(s);
+        const scored = scoreReasons(s, p.skipIds || excludedIds);
         const applied = await applyCongestion(
           s,
           scored.reasons,
@@ -415,28 +415,52 @@ export function createSystemStateRouter({
       });
     for (const p of seedPlans) await runPlan(p);
 
-    const seedShapes = candidates.map((c) => c.shape).filter((s) => s?.length);
-    const fallbackShape = [from, to];
-    nearby = fullClosuresNearShapes(
-      allHardClosures,
-      seedShapes.length ? seedShapes : [fallbackShape],
+    const seedUnconst = candidates.find(
+      (c) => c.label === 'unconstrained' && c.shape?.length,
     );
-    const ex = excludesForFullClosures(nearby);
-    closureLocs = ex.exclude_locations;
-    closurePolys = ex.exclude_polygons;
-    excludedIds = new Set(nearby.map((c) => c.id));
+    const seedAvoid = candidates.find(
+      (c) => c.label === 'standing-rules' && c.shape?.length,
+    );
+    const fallbackShape = [from, to];
+    const nearbyDirect = fullClosuresNearShapes(
+      allHardClosures,
+      seedUnconst ? [seedUnconst.shape] : [fallbackShape],
+    );
+    const nearbyAvoid = fullClosuresNearShapes(
+      allHardClosures,
+      seedAvoid
+        ? [seedAvoid.shape]
+        : seedUnconst
+          ? [seedUnconst.shape]
+          : [fallbackShape],
+    );
+    // Ledger "nearby" is the union, but each plan only excludes closures on its
+    // own corridor so I-35 street closures cannot blank a western avoid.
+    const nearbyMap = new Map();
+    for (const c of [...nearbyDirect, ...nearbyAvoid]) nearbyMap.set(c.id, c);
+    nearby = [...nearbyMap.values()];
+    const exDirect = excludesForFullClosures(nearbyDirect);
+    const exAvoid = excludesForFullClosures(nearbyAvoid);
+    closureLocs = exAvoid.exclude_locations;
+    closurePolys = exAvoid.exclude_polygons;
+    excludedIds = new Set(nearbyAvoid.map((c) => c.id));
 
-    if (nearby.length && (closureLocs.length || closurePolys.length)) {
+    if (nearbyDirect.length || nearbyAvoid.length) {
       const ridesClosure = (c) =>
         !c.error &&
         c.shape &&
-        nearby.some((cl) => nearRoute(cl, c.shape, NEAR_ROUTE_KM));
+        allHardClosures.some((cl) => nearRoute(cl, c.shape, NEAR_ROUTE_KM));
       const seedKept = candidates.filter((c) => !c.error && !ridesClosure(c));
       const refinePlans = [
         {
           label: 'unconstrained',
-          body: attachExcludes({ ...base }, closureLocs, closurePolys),
+          body: attachExcludes(
+            { ...base },
+            exDirect.exclude_locations,
+            exDirect.exclude_polygons,
+          ),
           honorsHard: hard.length === 0,
+          skipIds: new Set(nearbyDirect.map((c) => c.id)),
         },
       ];
       if (hard.length)
@@ -444,10 +468,11 @@ export function createSystemStateRouter({
           label: 'standing-rules',
           body: attachExcludes(
             { ...base },
-            [...closureLocs, ...ruleEx],
-            closurePolys,
+            [...exAvoid.exclude_locations, ...ruleEx],
+            exAvoid.exclude_polygons,
           ),
           honorsHard: true,
+          skipIds: new Set(nearbyAvoid.map((c) => c.id)),
         });
       const beforeRefine = candidates.length;
       for (const p of refinePlans) await runPlan(p);
@@ -479,6 +504,7 @@ export function createSystemStateRouter({
         label: 'standing-rules',
         body: retryBody,
         honorsHard: true,
+        skipIds: new Set(nearbyAvoid.map((c) => c.id)),
       });
     }
 
@@ -500,6 +526,7 @@ export function createSystemStateRouter({
             closurePolys,
           ),
           honorsHard: true,
+          skipIds: new Set(nearbyAvoid.map((c) => c.id)),
         });
         if (honorsHardOk()) break;
       }
@@ -572,6 +599,8 @@ export function createSystemStateRouter({
         unlocated: live.length - located.length,
         fullWithGeometry: allHardClosures.length,
         nearbyFull: nearby.length,
+        nearbyFullDirect: nearbyDirect.length,
+        nearbyFullAvoid: nearbyAvoid.length,
         excludedPoints: closureLocs.length,
         excludedPolygons: closurePolys.length,
         bufferKm: CLOSURE_BUFFER_KM,
