@@ -45,6 +45,10 @@ export function normalizeUtterance(text) {
 }
 
 /** The same normalization, keeping the speaker's casing for place names. */
+export function normalizeCasedUtterance(text) {
+  return normalizeCased(text);
+}
+
 function normalizeCased(text) {
   let out = String(text ?? '')
     .trim()

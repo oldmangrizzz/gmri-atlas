@@ -5,10 +5,15 @@ import {
   resolveLayer,
   normalizeUtterance,
 } from './commandGrammar.js';
-import { createCommandRouter } from './commandRouter.js';
+import {
+  createCommandRouter,
+  LAYA_UNREACHABLE_NOTICE,
+} from './commandRouter.js';
 import {
   createChatCompletionsExplainer,
   createLayaIntentClassifier,
+  isLayaUnreachable,
+  LAYA_INTENT_CRITERIA,
 } from './explainBackends.js';
 
 const act = (t) => {
@@ -187,6 +192,21 @@ test('backends speak local wire formats (no vendor default)', async () => {
     confidence: 0.8,
   });
   assert.equal(seen[1].questions.intent.type, 'choice');
+  assert.equal(seen[0], 'http://127.0.0.1:8473/v1/systemone');
+  assert.equal(
+    seen[1].questions.intent.criteria["what's around me"],
+    LAYA_INTENT_CRITERIA["what's around me"],
+  );
+  assert.ok(seen[1].questions.intent.criteria.explain);
+  const down = createLayaIntentClassifier({
+    fetchImpl: async () => {
+      throw new TypeError('fetch failed');
+    },
+  });
+  await assert.rejects(down.choose({ utterance: 'x' }), (err) => {
+    assert.equal(isLayaUnreachable(err), true);
+    return true;
+  });
 });
 
 test('tolerates what local ASR actually heard (Parakeet spike, 2026-11-24)', () => {
@@ -252,4 +272,101 @@ test('area awareness briefing uses the current or snapped location and does not 
   }).handle("what's around me");
   assert.equal(missing.status, 'unavailable');
   assert.match(missing.say, /location/);
+});
+
+test('Laya is the primary command path; picks are still grammar-checked', async () => {
+  const runs = [];
+  const asked = [];
+  const router = createCommandRouter({
+    runAction: async (n, a) => {
+      runs.push([n, a]);
+      return { ok: true };
+    },
+    laya: {
+      choose: async ({ utterance }) => {
+        asked.push(utterance);
+        return { choice: 'route', confidence: 0.99 };
+      },
+    },
+  });
+  const r = await router.plan('Hey Atlas, route to Haslet');
+  assert.equal(r.via, 'laya');
+  assert.equal(r.parsed.kind, 'clarify');
+  assert.equal(r.parsed.need, 'origin');
+  assert.equal(r.parsed.partial.toTarget, 'Haslet');
+  assert.deepEqual(asked, ['route to Haslet']);
+  assert.equal(r.notice, undefined);
+});
+
+test('Laya maps a confident around-me pick to area awareness', async () => {
+  const router = createCommandRouter({
+    runAction: async () => ({ ok: true }),
+    laya: {
+      choose: async () => ({ choice: "what's around me", confidence: 0.97 }),
+    },
+  });
+  const r = await router.plan("what's around me");
+  assert.equal(r.via, 'laya');
+  assert.equal(r.parsed.action, 'area_awareness');
+  assert.equal(r.parsed.args.here, true);
+  const place = await router.plan("what's around Fort Worth");
+  assert.equal(place.via, 'laya');
+  assert.equal(place.parsed.rule, 'around_place');
+  assert.equal(place.parsed.args.query, 'Fort Worth');
+});
+
+test('Laya explain picks go to the explanation path, not a command', async () => {
+  const runs = [];
+  const router = createCommandRouter({
+    runAction: async (n) => (runs.push(n), { ok: true }),
+    laya: { choose: async () => ({ choice: 'explain', confidence: 0.9 }) },
+  });
+  const r = await router.handle('why is that road red');
+  assert.equal(r.via, 'laya');
+  assert.equal(r.status, 'unavailable');
+  assert.match(r.say, /No explanation model/);
+  assert.deepEqual(runs, []);
+});
+
+test('when Laya is unreachable, the local grammar runs with a spoken notice', async () => {
+  const router = createCommandRouter({
+    runAction: async () => ({ ok: true }),
+    laya: {
+      choose: async () => {
+        const err = new Error('fetch failed');
+        err.unreachable = true;
+        throw err;
+      },
+    },
+  });
+  const around = await router.plan("Hey Atlas, what's around me");
+  assert.equal(around.via, 'grammar');
+  assert.equal(around.notice, LAYA_UNREACHABLE_NOTICE);
+  assert.equal(around.parsed.action, 'area_awareness');
+  const route = await router.handle('Hey Atlas, route to Haslet');
+  assert.equal(route.via, 'grammar');
+  assert.equal(route.notice, LAYA_UNREACHABLE_NOTICE);
+  assert.equal(route.status, 'clarify');
+  assert.equal(route.need, 'origin');
+});
+
+test('gazetteer snap runs before Laya sees the transcript', async () => {
+  const asked = [];
+  const router = createCommandRouter({
+    runAction: async () => ({ ok: true }),
+    snapPlace: async (t) =>
+      t === 'Haslett'
+        ? { canonical: 'Haslet', lat: 32.974, lon: -97.348 }
+        : null,
+    laya: {
+      choose: async ({ utterance }) => {
+        asked.push(utterance);
+        return { choice: 'route', confidence: 0.95 };
+      },
+    },
+  });
+  const r = await router.plan('route to Haslett');
+  assert.deepEqual(asked, ['route to Haslet']);
+  assert.equal(r.via, 'laya');
+  assert.equal(r.parsed.partial.toTarget, 'Haslet');
 });

@@ -245,3 +245,47 @@ test('gmri proxy: /around forwards to the route service when configured', async 
   assert.equal(seen[0].url, 'http://127.0.0.1:8814/around');
   assert.equal(seen[0].method, 'POST');
 });
+
+test('gmri proxy: Laya System One is off unless GEV_LAYA_URL is set', async () => {
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push({ url, method: init.method, body: String(init.body || '') });
+    return new Response(
+      JSON.stringify({
+        answers: { intent: { choice: 'route', confidence: 0.99 } },
+        model: 'laya/english',
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+  const off = createGmriHandler({ env: {}, fetchImpl });
+  assert.equal(
+    (
+      await call(off, {
+        url: '/v1/systemone',
+        body: '{"state":{},"questions":{}}',
+      })
+    ).code,
+    503,
+  );
+  assert.equal(
+    (await call(off, { url: '/laya/info', method: 'GET' })).code,
+    503,
+  );
+  const on = createGmriHandler({
+    env: { GEV_LAYA_URL: 'http://192.168.7.205:8473/' },
+    fetchImpl,
+  });
+  const info = await call(on, { url: '/laya/info', method: 'GET' });
+  assert.equal(info.code, 200);
+  assert.equal(seen[0].url, 'http://192.168.7.205:8473/info');
+  assert.equal(seen[0].method, 'GET');
+  const ok = await call(on, {
+    url: '/v1/systemone',
+    body: '{"state":{"utterance":"route to Haslet"},"questions":{}}',
+  });
+  assert.equal(ok.code, 200);
+  assert.equal(JSON.parse(ok.body).answers.intent.choice, 'route');
+  assert.equal(seen[1].url, 'http://192.168.7.205:8473/v1/systemone');
+  assert.equal(seen[1].method, 'POST');
+});

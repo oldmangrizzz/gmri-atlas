@@ -6,6 +6,7 @@ import { confirmationOf, readBackText } from './readBack.js';
 import { createVoiceLoop } from './voiceLoop.js';
 import { readVoiceConfig } from './services.js';
 import { hasWakeWord } from '../commandGrammar.js';
+import { LAYA_UNREACHABLE_NOTICE } from '../commandRouter.js';
 
 test('WAV encoding: header and length', () => {
   const wav = encodeWav16(new Float32Array([0, 0.5, -0.5, 1]), 16000);
@@ -246,4 +247,71 @@ test('area awareness briefings are spoken without a confirm step', async () => {
     said.some((s) => /Confirm\?/.test(s)),
     false,
   );
+});
+
+test('Laya fallback notice is spoken, then Confirm? read-back still waits for yes/10-4/copy', async () => {
+  const said = [];
+  const executed = [];
+  const loop = createVoiceLoop({
+    transcribe: async () => ({}),
+    router: {
+      async plan() {
+        return {
+          notice: LAYA_UNREACHABLE_NOTICE,
+          via: 'grammar',
+          parsed: {
+            ok: true,
+            kind: 'action',
+            action: 'fly_to_location',
+            args: { query: 'Haslet', viewMode: 'close' },
+          },
+        };
+      },
+      async execute(planned) {
+        executed.push(planned.parsed.action);
+        return { status: 'done', say: 'Done.' };
+      },
+    },
+    speak: async (s) => said.push(s),
+  });
+  const readback = await loop.onText('Hey Atlas, route to Haslet');
+  assert.equal(readback.type, 'readback');
+  assert.deepEqual(said, [LAYA_UNREACHABLE_NOTICE, 'Show Haslet. Confirm?']);
+  assert.deepEqual(executed, []);
+  said.length = 0;
+  const yes = await loop.onText('10-4');
+  assert.equal(yes.type, 'done');
+  assert.deepEqual(executed, ['fly_to_location']);
+  assert.equal(said.at(-1), 'Done.');
+});
+
+test('Laya fallback notice is spoken for around-me without a confirm step', async () => {
+  const said = [];
+  const loop = createVoiceLoop({
+    transcribe: async () => ({}),
+    router: {
+      async plan() {
+        return {
+          notice: LAYA_UNREACHABLE_NOTICE,
+          via: 'grammar',
+          parsed: {
+            ok: true,
+            kind: 'briefing',
+            action: 'area_awareness',
+            args: { here: true },
+          },
+        };
+      },
+      async execute() {
+        return { status: 'briefed', say: 'Around you. Heat Advisory.' };
+      },
+    },
+    speak: async (s) => said.push(s),
+  });
+  const r = await loop.onText("Hey Atlas, what's around me");
+  assert.equal(r.type, 'answer');
+  assert.deepEqual(said, [
+    LAYA_UNREACHABLE_NOTICE,
+    'Around you. Heat Advisory.',
+  ]);
 });

@@ -9,6 +9,9 @@
  *   POST /api/gmri/route  -> GEV_ROUTE_URL/route (gmri/routing/route_service.mjs)
  *   GET  /api/gmri/feeds  -> GEV_ROUTE_URL/feeds
  *   POST /api/gmri/around -> GEV_ROUTE_URL/around
+ *   GET  /api/gmri/laya/info     -> GEV_LAYA_URL/info
+ *   GET  /api/gmri/v1/models     -> GEV_LAYA_URL/v1/models
+ *   POST /api/gmri/v1/systemone  -> GEV_LAYA_URL/v1/systemone
  *   GET  /api/gmri/subq/status
  *   POST /api/gmri/subq/systemone        -> https://api.subq.ai/v1/systemone
  *   POST /api/gmri/subq/chat/completions -> https://api.subq.ai/v1/chat/completions
@@ -40,6 +43,9 @@ const ROUTES = {
   '/route': ['GEV_ROUTE_URL', '/route', 'POST'],
   '/feeds': ['GEV_ROUTE_URL', '/feeds', 'GET'],
   '/around': ['GEV_ROUTE_URL', '/around', 'POST'],
+  '/laya/info': ['GEV_LAYA_URL', '/info', 'GET'],
+  '/v1/models': ['GEV_LAYA_URL', '/v1/models', 'GET'],
+  '/v1/systemone': ['GEV_LAYA_URL', '/v1/systemone', 'POST'],
 };
 
 function isLoopback(req) {

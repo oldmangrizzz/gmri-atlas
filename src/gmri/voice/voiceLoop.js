@@ -87,6 +87,7 @@ export function createVoiceLoop({
       return { type: 'ignored' };
     }
     const planned = await router.plan(heard, { agentStamp });
+    if (planned.notice) await say(planned.notice);
     if (planned.parsed?.ok && planned.parsed.kind !== 'briefing') {
       const mine = { planned, utterance: heard, at: now() };
       pending = mine;

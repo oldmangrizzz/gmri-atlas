@@ -12,19 +12,21 @@ or becomes part of a mind. No OpenAI, Gemini or Anthropic in any path.
 
 The browser reaches them only through GEV's own server at `/api/gmri/*`
 (`server/providers/gmri.js`), because the page CSP blocks plain-http origins.
-Each upstream is off unless set: `GEV_ASR_URL`, `GEV_TTS_URL`, `GEV_ROUTE_URL`.
+Each upstream is off unless set: `GEV_ASR_URL`, `GEV_TTS_URL`, `GEV_ROUTE_URL`, `GEV_LAYA_URL`.
 Loopback callers only, unless `GEV_GMRI_ALLOW_REMOTE=1`. Open Atlas with voice:
-`/?gmri=atlas&gmri_voice=local`.
+`/?gmri=atlas&gmri_voice=local&gmri_laya=/api/gmri`.
 
 ## Voice loop (Atlas voice bar)
 
-Wake word ("Hey Atlas") → ASR → deterministic grammar (`src/gmri/commandGrammar.js`) →
-place names snapped to the DFW gazetteer → **spoken read-back, "Confirm?"** →
+Wake word ("Hey Atlas") → ASR (Voz) → gazetteer snap of place names → Laya
+System One (`POST /v1/systemone`) when `GEV_LAYA_URL` / `?gmri_laya=` is set →
+the pick is mapped through the deterministic grammar (`src/gmri/commandGrammar.js`)
+→ **spoken read-back, "Confirm?"** →
 "yes / 10-4 / copy / affirmative" runs it, "no / cancel / negative" drops it.
 Anything else gets "Say yes or no." The confirm window (10 s) opens after the
 read-back finishes speaking. Misses, refusals and explanations are spoken,
-never run. Laya is the tie-breaker only (advisory, still grammar-checked);
-it is stubbed when unreachable. A local LLM may explain; it never commands.
+never run. If Laya is unreachable the local grammar runs and a spoken notice
+says so. A local LLM may explain; it never commands.
 
 ## Voz licensing (as read from the repos, not assumed)
 

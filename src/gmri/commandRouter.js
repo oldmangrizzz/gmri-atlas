@@ -1,6 +1,7 @@
 /**
- * GMRI command router: transcript -> grammar -> (optional Laya tie-break) ->
- * GEV action runner, with an optional, swappable explanation backend.
+ * GMRI command router: transcript (after Voz + gazetteer snap) -> Laya
+ * (when configured) -> GEV action, with the local deterministic grammar as
+ * the fallback if Laya is unreachable, and an optional explanation backend.
  *
  * Inside/outside boundary (Gooey protocol): GEV is a shared external tool.
  * Every call carries the caller's own `agentStamp`; the router keeps NO
@@ -8,16 +9,20 @@
  * context to another. Each team member brings its own explainer if it wants
  * one; GEV only acts and reports.
  *
- * Laya (System One) results are advisory: they may pick between candidate
- * intents the grammar already allows, never invent an action or arguments,
- * and never grant permission.
+ * Laya (System One) picks one of the grammar's own verbs; the grammar still
+ * has to accept the result and fill arguments. Laya never invents an action
+ * or grants permission. A language model is used only for explanations.
  * @module gmri/commandRouter
  */
 
-import { parseCommand } from './commandGrammar.js';
+import { normalizeCasedUtterance, parseCommand } from './commandGrammar.js';
 import { decimate } from './routing/geo.js';
 
 const DEFAULT_LAYA_THRESHOLD = 0.6;
+
+/** Spoken when Laya is configured but cannot be reached; local grammar runs. */
+export const LAYA_UNREACHABLE_NOTICE =
+  'Laya is not reachable. Using the local command parser.';
 
 /**
  * @param {object} deps
@@ -62,13 +67,24 @@ export function createCommandRouter({
    * touching the map. Returns {parsed, via, readBack?, heard?}.
    */
   async function plan(utterance, { agentStamp = 'operator', signal } = {}) {
-    const { parsed, via } = await parseWithLaya(utterance, signal);
-    if (!parsed.ok) return { parsed, via };
+    const { parsed, via, notice, preSnap } = await parseWithLaya(
+      utterance,
+      signal,
+    );
+    if (!parsed.ok) return { parsed, via, notice };
     const heard = {};
+    const lookup = async (slot) => {
+      if (!slot) return null;
+      return preSnap?.hits?.[slot] || (await snap(slot));
+    };
+    const spoken = (slot) => preSnap?.spoken?.[slot] || slot;
     if (parsed.action === 'fly_to_location' && parsed.args.query) {
-      const hit = await snap(parsed.args.query);
-      if (hit && hit.canonical !== parsed.args.query) {
-        heard.query = parsed.args.query;
+      const hit = await lookup(parsed.args.query);
+      if (hit && hit.canonical !== spoken(parsed.args.query)) {
+        heard.query = spoken(parsed.args.query);
+        parsed.args = { ...parsed.args, query: hit.canonical };
+      } else if (hit && spoken(hit.canonical) !== hit.canonical) {
+        heard.query = spoken(hit.canonical);
         parsed.args = { ...parsed.args, query: hit.canonical };
       }
     }
@@ -79,7 +95,7 @@ export function createCommandRouter({
         : null;
     if (route) {
       const ends = [route.points[0], route.points[route.points.length - 1]];
-      const snapped = await Promise.all(ends.map((p) => snap(p.target)));
+      const snapped = await Promise.all(ends.map((p) => lookup(p.target)));
       snapped.forEach((hit, i) => {
         if (hit && hit.canonical !== ends[i].target) {
           heard[i ? 'to' : 'from'] = ends[i].target;
@@ -129,6 +145,7 @@ export function createCommandRouter({
           return {
             parsed,
             via,
+            notice,
             readBack: planned.say,
             ledger: planned.ledger,
             heard,
@@ -138,6 +155,7 @@ export function createCommandRouter({
           return {
             parsed: { ok: false, kind: 'refused', rule: 'standing_rule' },
             via,
+            notice,
             say: planned.say,
             ledger: planned.ledger,
           };
@@ -151,7 +169,7 @@ export function createCommandRouter({
         ],
       };
     }
-    return { parsed, via, heard };
+    return { parsed, via, notice, heard };
   }
 
   /** Run a plan from plan(). Map changes happen only here. */
@@ -182,7 +200,15 @@ export function createCommandRouter({
     } else {
       outcome = await answer(parsed, { agentStamp, signal });
     }
-    return receiptOf({ agentStamp, utterance, via, parsed, outcome, started });
+    return receiptOf({
+      agentStamp,
+      utterance,
+      via,
+      parsed,
+      outcome,
+      started,
+      notice: planned.notice,
+    });
   }
 
   async function handle(utterance, { agentStamp = 'operator', signal } = {}) {
@@ -235,33 +261,41 @@ export function createCommandRouter({
   }
 
   async function parseWithLaya(utterance, signal) {
-    let parsed = parseCommand(utterance);
+    const preSnap = await snapPlacesInTranscript(utterance, snap);
+    const snappedText = preSnap.text;
+    let parsed = parseCommand(snappedText);
     let via = 'grammar';
+    let notice;
 
-    // Optional Laya tie-break only for unmatched short commands.
-    if (!parsed.ok && parsed.kind === 'no_match' && laya && parsed.text) {
+    if (laya) {
       try {
-        const verdict = await laya.choose({ utterance: parsed.text, signal });
+        const verdict = await laya.choose({
+          utterance: snappedText,
+          signal,
+        });
         if (
           verdict &&
           verdict.confidence >= layaThreshold &&
+          verdict.choice &&
           verdict.choice !== 'none'
         ) {
           // Laya only picks the verb; the grammar must still accept the result.
-          const retry = parseCommand(
-            `${verdict.choice} ${stripLeadVerb(parsed.text)}`.trim(),
-          );
-          if (retry.ok) {
+          const retry = mapLayaChoice(verdict.choice, snappedText);
+          if (retry.kind !== 'no_match') {
             parsed = retry;
             via = 'laya';
           }
         }
+        // Reachable Laya with none / low confidence: keep the local parse
+        // (no spoken notice). The grammar still must not invent.
       } catch {
-        /* Laya is optional; fall through. */
+        notice = LAYA_UNREACHABLE_NOTICE;
+        via = 'grammar';
+        parsed = parseCommand(snappedText);
       }
     }
 
-    return { parsed, via };
+    return { parsed, via, notice, preSnap };
   }
 
   async function answer(parsed, { agentStamp, signal }) {
@@ -296,13 +330,22 @@ export function createCommandRouter({
     return { status: 'no_match', say: "I didn't catch a command." };
   }
 
-  function receiptOf({ agentStamp, utterance, via, parsed, outcome, started }) {
+  function receiptOf({
+    agentStamp,
+    utterance,
+    via,
+    parsed,
+    outcome,
+    started,
+    notice,
+  }) {
     const receipt = {
       agentStamp,
       utterance: String(utterance),
       via,
       rule: parsed.rule ?? parsed.kind,
       ...outcome,
+      ...(notice ? { notice } : {}),
       ms: Date.now() - started,
     };
     try {
@@ -335,4 +378,92 @@ function stripLeadVerb(text) {
     /^(?:i want to see|i wanna see|can i see|let me see|gimme|give me|put|get|bring up|pull up|lose|ditch|get rid of)\s+/,
     '',
   );
+}
+
+/** Gazetteer-snap place slots in the transcript before Laya sees it. */
+async function snapPlacesInTranscript(utterance, snap) {
+  const text = normalizeCasedUtterance(utterance);
+  const empty = { text, hits: {}, spoken: {} };
+  if (!text) return empty;
+  const parsed = parseCommand(text);
+  const slots = [];
+  if (parsed.args?.query) slots.push(parsed.args.query);
+  const points = parsed.args?.annotations?.[0]?.points;
+  if (Array.isArray(points)) {
+    for (const point of points) {
+      if (point?.target) slots.push(point.target);
+    }
+  }
+  if (parsed.partial?.toTarget) slots.push(parsed.partial.toTarget);
+  if (!slots.length) return empty;
+  let out = text;
+  const hits = {};
+  const spoken = {};
+  for (const slot of slots) {
+    const hit = await snap(slot);
+    if (!hit?.canonical) continue;
+    hits[slot] = hit;
+    hits[hit.canonical] = hit;
+    if (hit.canonical !== slot) {
+      spoken[hit.canonical] = slot;
+      const at = out.lastIndexOf(slot);
+      if (at >= 0)
+        out = out.slice(0, at) + hit.canonical + out.slice(at + slot.length);
+    }
+  }
+  return { text: out, hits, spoken };
+}
+
+function remainderAfterChoice(text, choice) {
+  const raw = stripLeadVerb(String(text || '').trim());
+  const lower = raw.toLowerCase();
+  const verb = String(choice || '').toLowerCase();
+  if (verb && lower.startsWith(verb))
+    return raw
+      .slice(choice.length)
+      .replace(/^[,:\s]+/, '')
+      .trim();
+  return raw;
+}
+
+/**
+ * Map Laya's verb pick onto the local grammar. Clarify / briefing / explain
+ * results are kept; a no_match means the pick did not produce an action.
+ */
+function mapLayaChoice(choice, text) {
+  const rest = remainderAfterChoice(text, choice);
+  switch (choice) {
+    case "what's around me": {
+      const around = String(text || '')
+        .replace(
+          /^(?:what(?:'s| is|s)?|whats|tell me(?: about)?|brief me(?: on)?)\s+(?:going on |happening )?(?:around|near)\s+/i,
+          '',
+        )
+        .trim();
+      if (!around || /^(?:me|here|this area|us)$/i.test(around))
+        return parseCommand("what's around me");
+      return parseCommand(`what's around ${around}`);
+    }
+    case 'explain':
+      return { ok: false, kind: 'explain', question: text };
+    case 'whole globe':
+      return parseCommand('whole globe');
+    case 'street view':
+      return parseCommand(rest ? `street view ${rest}` : 'street view');
+    case 'nearest aircraft':
+      return parseCommand(
+        rest ? `nearest aircraft ${rest}` : 'nearest aircraft',
+      );
+    case 'fly the route':
+      return parseCommand(rest ? `fly the route ${rest}` : 'fly the route');
+    case 'stop tracking':
+      return parseCommand('stop tracking');
+    case 'clear the map':
+      return parseCommand('clear the map');
+    default: {
+      const prefixed = parseCommand(`${choice} ${rest}`.trim());
+      if (prefixed.kind !== 'no_match') return prefixed;
+      return parseCommand(text);
+    }
+  }
 }

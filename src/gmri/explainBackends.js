@@ -72,27 +72,50 @@ export function createChatCompletionsExplainer({
 }
 
 /**
- * Laya System One client (POST /v1/systemone, as dottie-laya serves on
- * 127.0.0.1:8473). Asks one `choice` question over the grammar's own verbs.
- * Advisory only — see commandRouter.
+ * Criteria for the one System One `choice` question GEV asks Laya. Labels are
+ * the command grammar's own verbs (plus "explain" and "none"); Laya never
+ * invents an action — commandRouter maps a pick back through the grammar.
+ */
+export const LAYA_INTENT_CRITERIA = Object.freeze({
+  'show me': 'go to or look at a place',
+  'turn on': 'show a data layer',
+  'turn off': 'hide a data layer',
+  route: 'directions between places',
+  'zoom in': 'move the camera closer',
+  'zoom out': 'move the camera away',
+  track: 'follow an aircraft, ship or object',
+  'clear the map': 'remove drawings and routes',
+  "what's around me":
+    'report nearby incidents, traffic, weather or places around the speaker or a named place',
+  'stop tracking': 'stop following a tracked object',
+  'whole globe': 'reset the camera to the whole earth',
+  'street view': 'open street-level imagery at a place',
+  'nearest aircraft': 'select the closest plane or flight',
+  'fly the route': 'play or follow the current route',
+  explain:
+    'a why or what question that needs an explanation, not a map command',
+  none: 'not a map command',
+});
+
+/** True when a Laya call failed to get a verdict (network, timeout, HTTP). */
+export function isLayaUnreachable(error) {
+  return Boolean(error && error.unreachable);
+}
+
+/**
+ * Laya System One client (POST /v1/systemone). The live sidecar on dottie-laya
+ * (`dottie-laya.service` in CT115 / dottie-memory) serves GET /info,
+ * GET /v1/models, POST /v1/systemone and POST /judge on 127.0.0.1:8473.
+ * Asks one `choice` question over the grammar's own verbs. commandRouter maps
+ * the pick to a GEV action; Laya does not invent arguments.
  */
 export function createLayaIntentClassifier({
   baseUrl = 'http://127.0.0.1:8473',
-  model = 'laya-english',
+  model = 'english',
   fetchImpl = globalThis.fetch,
-  timeoutMs = 2500,
+  timeoutMs = 8000,
 } = {}) {
-  const criteria = {
-    'show me': 'go to or look at a place',
-    'turn on': 'show a data layer',
-    'turn off': 'hide a data layer',
-    route: 'directions between places',
-    'zoom in': 'move the camera closer',
-    'zoom out': 'move the camera away',
-    track: 'follow an aircraft, ship or object',
-    'clear the map': 'remove drawings and routes',
-    none: 'not a map command',
-  };
+  const criteria = LAYA_INTENT_CRITERIA;
   return {
     async choose({ utterance, signal }) {
       const ctl = new AbortController();
@@ -118,13 +141,24 @@ export function createLayaIntentClassifier({
             }),
           },
         );
-        if (!res.ok) throw new Error(`laya HTTP ${res.status}`);
+        if (!res.ok) {
+          const err = new Error(`laya HTTP ${res.status}`);
+          err.unreachable = true;
+          throw err;
+        }
         const body = await res.json();
         const a = body?.answers?.intent ?? {};
+        const confidence = Number(a.confidence ?? a.answer_confidence ?? 0);
         return {
           choice: a.choice ?? 'none',
-          confidence: Number(a.confidence ?? 0),
+          confidence: Number.isFinite(confidence) ? confidence : 0,
         };
+      } catch (error) {
+        if (error && error.unreachable) throw error;
+        const err = new Error(error?.message || 'laya unreachable');
+        err.unreachable = true;
+        err.cause = error;
+        throw err;
       } finally {
         clearTimeout(timer);
       }
