@@ -70,3 +70,57 @@ export function decimate(line, n) {
     out.push(line[Math.round((i * (line.length - 1)) / (n - 1))]);
   return out;
 }
+
+/** Initial compass bearing in degrees [0, 360) from a to b. */
+export function bearingDegrees(a, b) {
+  const φ1 = (a.lat * Math.PI) / 180;
+  const φ2 = (b.lat * Math.PI) / 180;
+  const Δλ = ((b.lon - a.lon) * Math.PI) / 180;
+  const y = Math.sin(Δλ) * Math.cos(φ2);
+  const x =
+    Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+/** Destination point after traveling distKm along bearingDeg. */
+export function offsetPoint(p, bearingDeg, distKm) {
+  const R = 6371;
+  const δ = distKm / R;
+  const θ = (bearingDeg * Math.PI) / 180;
+  const φ1 = (p.lat * Math.PI) / 180;
+  const λ1 = (p.lon * Math.PI) / 180;
+  const φ2 = Math.asin(
+    Math.sin(φ1) * Math.cos(δ) + Math.cos(φ1) * Math.sin(δ) * Math.cos(θ),
+  );
+  const λ2 =
+    λ1 +
+    Math.atan2(
+      Math.sin(θ) * Math.sin(δ) * Math.cos(φ1),
+      Math.cos(δ) - Math.sin(φ1) * Math.sin(φ2),
+    );
+  return {
+    lat: (φ2 * 180) / Math.PI,
+    lon: (((λ2 * 180) / Math.PI + 540) % 360) - 180,
+  };
+}
+
+/**
+ * Thin buffer polygon around a polyline, as a closed ring of {lat, lon}
+ * for Valhalla exclude_polygons. widthKm is half-width (road-bed scale).
+ */
+export function bufferPolygon(line, widthKm = 0.02) {
+  if (!line || line.length < 2) return [];
+  const left = [];
+  const right = [];
+  for (let i = 0; i < line.length; i++) {
+    const a = line[Math.max(0, i - 1)];
+    const b = line[Math.min(line.length - 1, i + 1)];
+    const heading =
+      a.lat === b.lat && a.lon === b.lon ? 0 : bearingDegrees(a, b);
+    left.push(offsetPoint(line[i], heading - 90, widthKm));
+    right.push(offsetPoint(line[i], heading + 90, widthKm));
+  }
+  const ring = [...left, ...right.reverse()];
+  ring.push({ lat: ring[0].lat, lon: ring[0].lon });
+  return ring;
+}

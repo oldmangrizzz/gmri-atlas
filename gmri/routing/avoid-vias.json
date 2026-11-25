@@ -1,0 +1,8 @@
+{
+  "doc": "Named via waypoints tried only when a hard standing-avoid rule has no Valhalla path. Coordinates are from the DFW gazetteer. Burleson-Haslet: west of I-35W via Chisholm Trail Parkway, US-287 / NW Loop 820, or Business 287 at Crowley.",
+  "burleson-haslet-avoid-i35": [
+    { "name": "Chisholm Trail Pkwy", "lat": 32.68594, "lon": -97.40511 },
+    { "name": "US-287", "lat": 32.80754, "lon": -97.41691 },
+    { "name": "Business 287", "lat": 32.57835, "lon": -97.35855 }
+  ]
+}

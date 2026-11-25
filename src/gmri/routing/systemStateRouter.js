@@ -3,9 +3,23 @@
 // hour), what is closed or blocked right now (closures/incident feeds), and
 // the local clock. Valhalla computes candidates; this module chooses, and
 // writes a ledger entry explaining why. No memory between calls.
+//
+// Hard Valhalla excludes are only verified full closures that have line
+// geometry and sit inside a buffer of the candidate routes — not the whole
+// metro. Incidents, partial/lane closures, and delays are scored as penalties.
+// Exclude points carry heading so they snap to the closed edge, not a cross
+// street or overpass; a thin polygon follows the closed segment. If a hard
+// avoid still has no path, try Valhalla alternates and named/west via points
+// before refusing.
 
 import { localClock, valhallaLocalDateTime } from './clock.js';
-import { distanceToLineKm, decodePolyline6, decimate } from './geo.js';
+import {
+  bearingDegrees,
+  bufferPolygon,
+  decimate,
+  decodePolyline6,
+  distanceToLineKm,
+} from './geo.js';
 import { activeRules, excludeLocationsFor } from './standingRules.js';
 import { inForce } from './closures.js';
 import { congestionPenalty } from './congestion.js';
@@ -27,22 +41,39 @@ const DEFAULT_PENALTY_MINUTES = {
 };
 const NEAR_ROUTE_KM = 0.15;
 const CORRIDOR_TOUCH_KM = 0.06;
+/** Only full closures inside this buffer of a seed candidate become excludes. */
+export const CLOSURE_BUFFER_KM = 1.5;
+const CLOSURE_SAMPLE_POINTS = 8;
+const CLOSURE_POLYGON_WIDTH_KM = 0.02;
+const HEADING_TOLERANCE = 20;
+const VALHALLA_ALTERNATES = 3;
+/** Degrees of longitude west of an avoided corridor midpoint (~11 km at DFW). */
+const WEST_VIA_LON = 0.12;
 
 function summarize(trip) {
-  const leg = trip.legs?.[0] || {};
+  const legs = trip.legs || [];
   const names = [];
-  for (const m of leg.maneuvers || [])
-    for (const n of m.street_names || []) if (!names.includes(n)) names.push(n);
+  const maneuvers = [];
+  const shape = [];
+  for (const leg of legs) {
+    for (const m of leg.maneuvers || [])
+      for (const n of m.street_names || [])
+        if (!names.includes(n)) names.push(n);
+    maneuvers.push(
+      ...(leg.maneuvers || []).map((m) => ({
+        instruction: m.instruction,
+        km: m.length,
+        streets: m.street_names || [],
+      })),
+    );
+    shape.push(...decodePolyline6(leg.shape || ''));
+  }
   return {
     km: Math.round(trip.summary.length * 10) / 10,
     minutes: Math.round(trip.summary.time / 6) / 10,
     via: names,
-    shape: decodePolyline6(leg.shape || ''),
-    maneuvers: (leg.maneuvers || []).map((m) => ({
-      instruction: m.instruction,
-      km: m.length,
-      streets: m.street_names || [],
-    })),
+    shape,
+    maneuvers,
   };
 }
 
@@ -55,17 +86,120 @@ function touchesCorridor(shape, corridor) {
   return false;
 }
 
-function closureExcludes(items) {
+/** Verified full road closure with line geometry (enough to snap a heading). */
+export function isHardFullClosure(item) {
+  return (
+    item?.kind === 'closure' &&
+    item.full === true &&
+    !item.needsGeocode &&
+    Array.isArray(item.line) &&
+    item.line.length >= 2
+  );
+}
+
+export function fullClosuresNearShapes(items, shapes, km = CLOSURE_BUFFER_KM) {
+  const lines = (shapes || []).filter((s) => Array.isArray(s) && s.length);
+  if (!lines.length) return [];
+  return (items || []).filter(
+    (c) => isHardFullClosure(c) && lines.some((s) => nearRoute(c, s, km)),
+  );
+}
+
+function headingAt(line, i) {
+  const a = line[Math.max(0, i - 1)];
+  const b = line[Math.min(line.length - 1, i + 1)];
+  if (a.lat === b.lat && a.lon === b.lon) return null;
+  return bearingDegrees(a, b);
+}
+
+/**
+ * Valhalla excludes for full closures: heading-locked points along the
+ * closed segment (both directions) plus a thin polygon on the road bed.
+ */
+export function excludesForFullClosures(items) {
+  const exclude_locations = [];
+  const exclude_polygons = [];
+  for (const c of items || []) {
+    if (!isHardFullClosure(c)) continue;
+    const pts = decimate(
+      c.line,
+      Math.min(CLOSURE_SAMPLE_POINTS, c.line.length),
+    );
+    for (let i = 0; i < pts.length; i++) {
+      const heading = headingAt(c.line, indexOnLine(c.line, pts[i]));
+      const base = { lat: pts[i].lat, lon: pts[i].lon, radius: 0 };
+      if (heading == null) {
+        // Fall back to the polygon only; a heading-less point can snap a cross street.
+        continue;
+      }
+      exclude_locations.push({
+        ...base,
+        heading,
+        heading_tolerance: HEADING_TOLERANCE,
+      });
+      exclude_locations.push({
+        ...base,
+        heading: (heading + 180) % 360,
+        heading_tolerance: HEADING_TOLERANCE,
+      });
+    }
+    const ring = bufferPolygon(
+      decimate(c.line, Math.min(16, c.line.length)),
+      CLOSURE_POLYGON_WIDTH_KM,
+    );
+    if (ring.length >= 4) exclude_polygons.push(ring);
+  }
+  return { exclude_locations, exclude_polygons };
+}
+
+function indexOnLine(line, p) {
+  let best = 0;
+  let bestD = Infinity;
+  for (let i = 0; i < line.length; i++) {
+    const d = Math.hypot(line[i].lat - p.lat, line[i].lon - p.lon);
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+function westwardVia(from, to, corridor) {
+  const pts = corridor?.points || [];
+  const mid = pts.length
+    ? pts[Math.floor(pts.length / 2)]
+    : { lat: (from.lat + to.lat) / 2, lon: (from.lon + to.lon) / 2 };
+  return {
+    name: 'west of avoided corridor',
+    lat: mid.lat,
+    lon: mid.lon - WEST_VIA_LON,
+  };
+}
+
+function viaListFor(hard, from, to, corridors, viasByRule) {
+  const named = hard.flatMap((r) => viasByRule[r.id] || []);
+  const computed = hard.length
+    ? [westwardVia(from, to, corridors[hard[0].id])]
+    : [];
+  const seen = new Set();
   const out = [];
-  for (const c of items) {
-    if (c.kind !== 'closure' || !c.full) continue;
-    if (Array.isArray(c.line) && c.line.length)
-      for (const p of decimate(c.line, 20))
-        out.push({ lat: p.lat, lon: p.lon, radius: 0 });
-    else if (typeof c.lat === 'number')
-      out.push({ lat: c.lat, lon: c.lon, radius: 0 });
+  for (const v of [...named, ...computed]) {
+    if (!(typeof v.lat === 'number' && typeof v.lon === 'number')) continue;
+    const key = `${v.name || ''}:${v.lat.toFixed(4)},${v.lon.toFixed(4)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(v);
   }
   return out;
+}
+
+function viaLabel(v) {
+  const name = String(v.name || 'via')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  return `via-${name || 'waypoint'}`;
 }
 
 const COSTING = {
@@ -75,6 +209,15 @@ const COSTING = {
   truck: 'truck',
 };
 
+function attachExcludes(body, locations, polygons) {
+  const next = { ...body };
+  if (locations.length) next.exclude_locations = locations;
+  else delete next.exclude_locations;
+  if (polygons.length) next.exclude_polygons = polygons;
+  else delete next.exclude_polygons;
+  return next;
+}
+
 /**
  * createSystemStateRouter({valhallaUrl, rules, corridors, closures, liveTraffic, fetchImpl, penalties})
  *  rules: validated standing rules; corridors: {ruleId: {points}};
@@ -82,6 +225,7 @@ const COSTING = {
  *  liveTraffic: {incidents, flowAlong} from createTomTomLiveTraffic, or null.
  *  mapboxTraffic: {directions} from createMapboxLiveTraffic, or null.
  *  decider: SubQ Snap client (createSubQSnapDecider), or null.
+ *  vias: {ruleId: [{name, lat, lon}]} tried only when a hard avoid has no path.
  *  Live TomTom flow, else live Mapbox driving-traffic delay, else the
  *  historical TCI envelope is the congestion baseline. Mapbox also
  *  cross-checks the chosen candidate's time.
@@ -97,6 +241,7 @@ export function createSystemStateRouter({
   congestion = null,
   fetchImpl = fetch,
   penalties = DEFAULT_PENALTY_MINUTES,
+  vias: viasByRule = {},
 } = {}) {
   async function valhalla(body) {
     const res = await fetchImpl(`${valhallaUrl.replace(/\/$/, '')}/route`, {
@@ -106,7 +251,10 @@ export function createSystemStateRouter({
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) return { error: json.error || `HTTP ${res.status}` };
-    return { trip: json.trip };
+    const alts = (json.alternates || [])
+      .map((a) => a.trip || a)
+      .filter((t) => t?.summary);
+    return { trip: json.trip, alternates: alts };
   }
 
   /**
@@ -137,6 +285,7 @@ export function createSystemStateRouter({
     }
     const live = [...municipal, ...liveItems];
     const located = live.filter((c) => !c.needsGeocode);
+    const allHardClosures = located.filter(isHardFullClosure);
     const base = {
       locations: [
         { lat: from.lat, lon: from.lon },
@@ -146,30 +295,16 @@ export function createSystemStateRouter({
       date_time: { type: 1, value: valhallaLocalDateTime(departAt) },
       units: 'kilometers',
     };
-    const closureEx = closureExcludes(located);
     const ruleEx = hard.flatMap((r) => excludeLocationsFor(corridors[r.id]));
-    const plans = [
-      {
-        label: 'unconstrained',
-        body: { ...base, exclude_locations: closureEx },
-        honorsHard: hard.length === 0,
-      },
-    ];
-    if (hard.length)
-      plans.push({
-        label: 'standing-rules',
-        body: { ...base, exclude_locations: [...closureEx, ...ruleEx] },
-        honorsHard: true,
-      });
     const candidates = [];
-    for (const p of plans) {
-      if (!p.body.exclude_locations.length) delete p.body.exclude_locations;
-      const r = await valhalla(p.body);
-      if (r.error) {
-        candidates.push({ label: p.label, error: r.error });
-        continue;
-      }
-      const s = summarize(r.trip);
+    let usedAlternates = false;
+    let usedVia = false;
+    let nearby = [];
+    let closureLocs = [];
+    let closurePolys = [];
+    let excludedIds = new Set();
+
+    const scoreReasons = (s) => {
       const reasons = [];
       let penalty = 0;
       for (const rule of soft)
@@ -181,12 +316,22 @@ export function createSystemStateRouter({
             reason: rule.reason,
           });
         }
-      for (const c of located)
-        if (c.kind === 'incident' && nearRoute(c, s.shape, NEAR_ROUTE_KM)) {
-          const m = incidentPenaltyMinutes(c, penalties);
-          penalty += m;
-          reasons.push({ incident: c.id, minutes: m, text: c.text });
-        }
+      for (const c of located) {
+        if (excludedIds.has(c.id)) continue;
+        if (c.kind !== 'incident' && c.kind !== 'closure') continue;
+        if (!nearRoute(c, s.shape, NEAR_ROUTE_KM)) continue;
+        const m = incidentPenaltyMinutes(c, penalties);
+        penalty += m;
+        reasons.push({
+          incident: c.id,
+          minutes: m,
+          text: c.text,
+        });
+      }
+      return { reasons, penalty };
+    };
+
+    async function applyCongestion(s, reasons, penalty) {
       let cong = { minutes: 0, reasons: [] };
       let usedLiveFlow = false;
       if (liveTraffic?.flowAlong) {
@@ -204,17 +349,152 @@ export function createSystemStateRouter({
         penalty += cong.minutes;
         reasons.push(...cong.reasons);
       }
-      candidates.push({
-        label: p.label,
-        honorsHard: p.honorsHard,
-        ...s,
-        penaltyMinutes: penalty,
-        congestionMinutes: cong.minutes,
-        liveFlow: usedLiveFlow,
-        costMinutes: s.minutes + penalty,
-        reasons,
+      return { cong, penalty, reasons, usedLiveFlow };
+    }
+
+    async function runPlan(p) {
+      const r = await valhalla(p.body);
+      if (r.error) {
+        candidates.push({
+          label: p.label,
+          error: r.error,
+          honorsHard: p.honorsHard,
+        });
+        return;
+      }
+      const trips = [
+        { label: p.label, trip: r.trip },
+        ...(r.alternates || []).map((trip, i) => ({
+          label: `${p.label}-alt-${i + 1}`,
+          trip,
+        })),
+      ];
+      if ((r.alternates || []).length) usedAlternates = true;
+      for (const t of trips) {
+        if (!t.trip?.summary) continue;
+        const s = summarize(t.trip);
+        const scored = scoreReasons(s);
+        const applied = await applyCongestion(
+          s,
+          scored.reasons,
+          scored.penalty,
+        );
+        candidates.push({
+          label: t.label,
+          honorsHard: p.honorsHard,
+          ...s,
+          penaltyMinutes: applied.penalty,
+          congestionMinutes: applied.cong.minutes,
+          liveFlow: applied.usedLiveFlow,
+          costMinutes: s.minutes + applied.penalty,
+          reasons: applied.reasons,
+        });
+      }
+    }
+
+    // Seed pass: no metro-wide closure excludes. Nearby full closures are
+    // chosen from these candidate shapes, then a refine pass may follow.
+    const seedPlans = [
+      {
+        label: 'unconstrained',
+        body: { ...base },
+        honorsHard: hard.length === 0,
+      },
+    ];
+    if (hard.length)
+      seedPlans.push({
+        label: 'standing-rules',
+        body: attachExcludes({ ...base }, ruleEx, []),
+        honorsHard: true,
+      });
+    for (const p of seedPlans) await runPlan(p);
+
+    const seedShapes = candidates.map((c) => c.shape).filter((s) => s?.length);
+    const fallbackShape = [from, to];
+    nearby = fullClosuresNearShapes(
+      allHardClosures,
+      seedShapes.length ? seedShapes : [fallbackShape],
+    );
+    const ex = excludesForFullClosures(nearby);
+    closureLocs = ex.exclude_locations;
+    closurePolys = ex.exclude_polygons;
+    excludedIds = new Set(nearby.map((c) => c.id));
+
+    if (nearby.length && (closureLocs.length || closurePolys.length)) {
+      // Drop seed candidates that still ride a nearby full closure; keep
+      // others unless we successfully refine the same label.
+      for (let i = candidates.length - 1; i >= 0; i--) {
+        const c = candidates[i];
+        if (
+          !c.error &&
+          c.shape &&
+          nearby.some((cl) => nearRoute(cl, c.shape, NEAR_ROUTE_KM))
+        )
+          candidates.splice(i, 1);
+      }
+      const refinePlans = [
+        {
+          label: 'unconstrained',
+          body: attachExcludes({ ...base }, closureLocs, closurePolys),
+          honorsHard: hard.length === 0,
+        },
+      ];
+      if (hard.length)
+        refinePlans.push({
+          label: 'standing-rules',
+          body: attachExcludes(
+            { ...base },
+            [...closureLocs, ...ruleEx],
+            closurePolys,
+          ),
+          honorsHard: true,
+        });
+      // Remove stale labels we are about to retry, including seed errors.
+      const refineLabels = new Set(refinePlans.map((p) => p.label));
+      for (let i = candidates.length - 1; i >= 0; i--)
+        if (refineLabels.has(candidates[i].label)) candidates.splice(i, 1);
+      for (const p of refinePlans) await runPlan(p);
+    }
+    function honorsHardOk() {
+      return candidates.some((c) => !c.error && c.honorsHard);
+    }
+
+    if (hard.length && !honorsHardOk()) {
+      const retryBody = attachExcludes(
+        { ...base, alternates: VALHALLA_ALTERNATES },
+        [...closureLocs, ...ruleEx],
+        closurePolys,
+      );
+      await runPlan({
+        label: 'standing-rules',
+        body: retryBody,
+        honorsHard: true,
       });
     }
+
+    if (hard.length && !honorsHardOk()) {
+      for (const v of viaListFor(hard, from, to, corridors, viasByRule)) {
+        usedVia = true;
+        await runPlan({
+          label: viaLabel(v),
+          body: attachExcludes(
+            {
+              ...base,
+              locations: [
+                { lat: from.lat, lon: from.lon },
+                { lat: v.lat, lon: v.lon, type: 'through' },
+                { lat: to.lat, lon: to.lon },
+              ],
+            },
+            [...closureLocs, ...ruleEx],
+            closurePolys,
+          ),
+          honorsHard: true,
+        });
+        if (honorsHardOk()) break;
+      }
+    }
+
     const eligible = candidates.filter((c) => !c.error && c.honorsHard);
     eligible.sort((a, b) => a.costMinutes - b.costMinutes);
     let chosen = eligible[0] || null;
@@ -280,7 +560,11 @@ export function createSystemStateRouter({
         inForce: live.length,
         located: located.length,
         unlocated: live.length - located.length,
-        excludedPoints: closureEx.length,
+        fullWithGeometry: allHardClosures.length,
+        nearbyFull: nearby.length,
+        excludedPoints: closureLocs.length,
+        excludedPolygons: closurePolys.length,
+        bufferKm: CLOSURE_BUFFER_KM,
       },
       timeModel:
         liveKind === 'tomtom'
@@ -317,6 +601,7 @@ export function createSystemStateRouter({
             .map((f) => `FEED_UNAVAILABLE:${f.id}`),
           ...(liveIncidentStale ? ['TOMTOM_INCIDENTS_STALE'] : []),
           ...(live.length - located.length ? ['CLOSURES_NOT_GEOCODED'] : []),
+          ...(allHardClosures.length ? ['CLOSURES_SCOPED_TO_CANDIDATES'] : []),
           liveKind === 'tomtom'
             ? 'LIVE_TOMTOM_FLOW'
             : liveKind === 'mapbox'
@@ -335,6 +620,8 @@ export function createSystemStateRouter({
             : subqDecision?.fallback
               ? ['SUBQ_FALLBACK']
               : []),
+          ...(usedAlternates ? ['VALHALLA_ALTERNATES'] : []),
+          ...(usedVia ? ['VIA_FALLBACK'] : []),
         ]),
       ],
     };

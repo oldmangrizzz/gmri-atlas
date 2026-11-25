@@ -1,0 +1,68 @@
+{
+  "doc": "Synthetic city closures for router regression tests. One unlocated CFW Full, one far-metro full closure with geometry, one full closure on I-35W, one partial/lane closure on I-35W, one incident.",
+  "items": [
+    {
+      "id": "cfw-clo-mccandless-azle-23rd-10/19/2026",
+      "source": "cfw-road-closures",
+      "kind": "closure",
+      "street": "McCandless Street",
+      "from": "Azle Ave",
+      "to": "23rd St",
+      "text": "McCandless Street Azle Ave to 23rd St · Full",
+      "full": true,
+      "severity": "major",
+      "starts": "2026-10-19",
+      "ends": "2026-12-19",
+      "needsGeocode": true
+    },
+    {
+      "id": "dallas-full-far",
+      "source": "wzdx",
+      "kind": "closure",
+      "full": true,
+      "severity": "major",
+      "text": "Far Dallas full closure",
+      "line": [
+        { "lat": 32.79, "lon": -96.8 },
+        { "lat": 32.8, "lon": -96.8 }
+      ],
+      "needsGeocode": false
+    },
+    {
+      "id": "i35w-full-near",
+      "source": "wzdx",
+      "kind": "closure",
+      "full": true,
+      "severity": "major",
+      "text": "IH 35W all lanes closed",
+      "line": [
+        { "lat": 32.7, "lon": -97.32 },
+        { "lat": 32.71, "lon": -97.32 }
+      ],
+      "needsGeocode": false
+    },
+    {
+      "id": "i35w-lane-partial",
+      "source": "cfw-road-closures",
+      "kind": "closure",
+      "full": false,
+      "severity": "minor",
+      "text": "IH 35W One Lane",
+      "line": [
+        { "lat": 32.75, "lon": -97.32 },
+        { "lat": 32.76, "lon": -97.32 }
+      ],
+      "needsGeocode": false
+    },
+    {
+      "id": "cfw-acc-near",
+      "source": "cfw-traffic-accidents",
+      "kind": "incident",
+      "severity": "major",
+      "lat": 32.75,
+      "lon": -97.32,
+      "text": "Major Accident · 1 MAIN",
+      "needsGeocode": false
+    }
+  ]
+}

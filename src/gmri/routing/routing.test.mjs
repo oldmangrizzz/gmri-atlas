@@ -27,11 +27,37 @@ import {
   normalizeWzdx,
   fetchClosures,
 } from './closures.js';
-import { createSystemStateRouter } from './systemStateRouter.js';
+import {
+  CLOSURE_BUFFER_KM,
+  createSystemStateRouter,
+  excludesForFullClosures,
+  fullClosuresNearShapes,
+  isHardFullClosure,
+} from './systemStateRouter.js';
+import { bearingDegrees, bufferPolygon, offsetPoint } from './geo.js';
+import { normalizeTomTomIncidents } from './tomtomTraffic.js';
 
 const RULES = JSON.parse(
   readFileSync(
     new URL('../../../gmri/routing/avoid-rules.json', import.meta.url),
+    'utf8',
+  ),
+);
+const TOMTOM_DFW = JSON.parse(
+  readFileSync(
+    new URL('./fixtures/tomtom-incidents-dfw.json', import.meta.url),
+    'utf8',
+  ),
+);
+const CITY_CLOSURES = JSON.parse(
+  readFileSync(
+    new URL('./fixtures/city-closures.json', import.meta.url),
+    'utf8',
+  ),
+);
+const AVOID_VIAS = JSON.parse(
+  readFileSync(
+    new URL('../../../gmri/routing/avoid-vias.json', import.meta.url),
     'utf8',
   ),
 );
@@ -158,6 +184,13 @@ test('geo helpers', () => {
   assert.ok(distanceToLineKm({ lat: 32.55, lon: -97.3 }, line) < 0.001);
   assert.ok(Math.abs(haversineKm(BURLESON, HASLET) - 48.2) < 1);
   assert.equal(decimate([1, 2, 3, 4, 5, 6, 7], 3).join(), '1,4,7');
+  assert.ok(Math.abs(bearingDegrees(line[0], line[1]) - 0) < 1);
+  const east = offsetPoint({ lat: 32.7, lon: -97.3 }, 90, 1);
+  assert.ok(east.lon > -97.3);
+  const poly = bufferPolygon(line, 0.02);
+  assert.ok(poly.length >= 5);
+  assert.equal(poly[0].lat, poly[poly.length - 1].lat);
+  assert.equal(poly[0].lon, poly[poly.length - 1].lon);
 });
 
 test('closure normalizers keep unlocated items and flag them', () => {
@@ -259,9 +292,17 @@ function fakeValhalla({ direct, avoid, failAvoid = false }) {
     fetchImpl: async (url, init) => {
       const body = JSON.parse(init.body);
       requests.push(body);
-      const avoiding = (body.exclude_locations || []).some(
-        (e) => e.heading != null,
-      );
+      // Standing-rule avoids are the test I-35 corridor points (32.7 and 32.8),
+      // not a short heading-locked closure on a nearby segment.
+      const locs = body.exclude_locations || [];
+      const hasCorridor = (lat) =>
+        locs.some(
+          (e) =>
+            e.heading != null &&
+            Math.abs(e.lon + 97.32) < 0.001 &&
+            Math.abs(e.lat - lat) < 0.001,
+        );
+      const avoiding = hasCorridor(32.7) && hasCorridor(32.8);
       if (avoiding && failAvoid)
         return new Response(
           JSON.stringify({ error: 'No path could be found' }),
@@ -466,4 +507,225 @@ test('hour envelope is 1.0 in published weekday peaks and lower at night and wee
     model,
   );
   assert.equal(miss.minutes, 0);
+});
+
+test('only nearby full closures with geometry become heading-locked excludes; the rest are penalties', () => {
+  const tomtom = normalizeTomTomIncidents(TOMTOM_DFW);
+  const city = CITY_CLOSURES.items;
+  const items = [...tomtom, ...city];
+  const closed = items.filter(isHardFullClosure);
+  assert.ok(
+    closed.length > 100,
+    `expected many fixture closures, got ${closed.length}`,
+  );
+  const unlocatedFull = city.find((c) => c.id.startsWith('cfw-clo-'));
+  assert.equal(unlocatedFull.full, true);
+  assert.equal(isHardFullClosure(unlocatedFull), false);
+
+  const i35Shape = [BURLESON, ...I35, HASLET];
+  const nearby = fullClosuresNearShapes(items, [i35Shape], CLOSURE_BUFFER_KM);
+  assert.ok(nearby.some((c) => c.id === 'i35w-full-near'));
+  assert.ok(!nearby.some((c) => c.id === 'dallas-full-far'));
+  assert.ok(!nearby.some((c) => c.id === 'i35w-lane-partial'));
+  assert.ok(!nearby.some((c) => c.id === 'cfw-acc-near'));
+  assert.ok(
+    nearby.length < closed.length / 4,
+    `nearby ${nearby.length} should be a slice of ${closed.length}`,
+  );
+  const farDallas = fullClosuresNearShapes(
+    items,
+    [
+      [
+        { lat: 32.79, lon: -96.8 },
+        { lat: 32.8, lon: -96.8 },
+      ],
+    ],
+    CLOSURE_BUFFER_KM,
+  );
+  assert.ok(farDallas.some((c) => c.id === 'dallas-full-far'));
+  assert.ok(!farDallas.some((c) => c.id === 'i35w-full-near'));
+
+  const ex = excludesForFullClosures(nearby);
+  assert.ok(ex.exclude_locations.length > 0);
+  assert.ok(ex.exclude_locations.length < 400);
+  assert.ok(
+    ex.exclude_locations.every(
+      (p) => typeof p.heading === 'number' && p.heading_tolerance === 20,
+    ),
+  );
+  assert.ok(ex.exclude_polygons.length > 0);
+  assert.ok(
+    ex.exclude_polygons.every(
+      (ring) => ring.length >= 5 && ring[0].lat === ring[ring.length - 1].lat,
+    ),
+  );
+  // Metro-wide "closed" incidents must not all become excludes.
+  const allEx = excludesForFullClosures(closed);
+  assert.ok(allEx.exclude_locations.length > ex.exclude_locations.length);
+});
+
+test('router does not send metro-wide TomTom closures as Valhalla excludes', async () => {
+  const tomtom = normalizeTomTomIncidents(TOMTOM_DFW);
+  const items = [...tomtom, ...CITY_CLOSURES.items];
+  const v = fakeValhalla({
+    direct: {
+      km: 52.7,
+      min: 31.3,
+      via: ['I 35W North'],
+      shape: [BURLESON, ...I35, HASLET],
+    },
+    avoid: {
+      km: 75.1,
+      min: 58.6,
+      via: ['Chisholm Trail Parkway', 'I 820'],
+      shape: [BURLESON, ...WEST, HASLET],
+    },
+  });
+  const router = createSystemStateRouter({
+    valhallaUrl: 'http://v',
+    rules: validateRules(RULES),
+    corridors,
+    vias: AVOID_VIAS,
+    closures: async () => ({
+      items,
+      feeds: [
+        { id: 'cfw-road-closures', ok: true, count: 1 },
+        { id: 'tomtom-incidents', ok: true, count: tomtom.length },
+      ],
+    }),
+    fetchImpl: v.fetchImpl,
+  });
+  const out = await router.route({
+    from: BURLESON,
+    to: HASLET,
+    departAt: new Date('2026-11-25T08:00:00Z'),
+    agentStamp: 'test',
+  });
+  assert.equal(out.status, 'ok');
+  assert.equal(out.chosen.label, 'standing-rules');
+  assert.ok(out.ledger.reasonCodes.includes('CLOSURES_SCOPED_TO_CANDIDATES'));
+  assert.equal(out.ledger.closures.nearbyFull < 80, true);
+  assert.ok(out.ledger.closures.excludedPoints < 400);
+  assert.ok(out.ledger.closures.fullWithGeometry > 100);
+  // Seed pass has no closure excludes; refine may add only nearby ones.
+  const seed = v.requests[0];
+  assert.equal((seed.exclude_locations || []).length, 0);
+  const withClosures = v.requests.filter(
+    (b) =>
+      (b.exclude_polygons || []).length ||
+      (b.exclude_locations || []).some(
+        (e) => e.heading != null && Math.abs(e.lon + 97.32) >= 0.02,
+      ),
+  );
+  // Standing-rules refine includes heading-locked I-35 points plus nearby closures.
+  const refined = v.requests.find((b) => (b.exclude_polygons || []).length);
+  assert.ok(refined, 'expected a refine request with closure polygons');
+  assert.ok(refined.exclude_polygons.length < 80);
+  void withClosures;
+  // Partial lane closure and the accident on I-35 are penalties, not excludes.
+  const stand = out.candidates.find(
+    (c) => c.label === 'standing-rules' && !c.error,
+  );
+  assert.ok(stand);
+  // The western avoid path is 0.13 deg west of I-35, so I-35 incidents should not be near it.
+  const direct = out.candidates.find(
+    (c) => c.label === 'unconstrained' && !c.error,
+  );
+  if (direct) {
+    const penaltyIds = direct.reasons.map((r) => r.incident).filter(Boolean);
+    assert.ok(
+      penaltyIds.includes('i35w-lane-partial') ||
+        penaltyIds.includes('cfw-acc-near'),
+    );
+    assert.ok(!penaltyIds.includes('i35w-full-near'));
+    assert.ok(!penaltyIds.includes('dallas-full-far'));
+  }
+});
+
+test('when a hard avoid has no path, try alternates and west vias before refusing', async () => {
+  const requests = [];
+  const trip = (t) => ({
+    summary: { length: t.km, time: t.min * 60 },
+    legs: [
+      {
+        shape: encode6(t.shape),
+        maneuvers: [{ instruction: 'Go', length: t.km, street_names: t.via }],
+      },
+    ],
+  });
+  const west = {
+    km: 80,
+    min: 62,
+    via: ['Chisholm Trail Parkway', 'Northwest Loop 820'],
+    shape: [BURLESON, ...WEST, HASLET],
+  };
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    const hasVia = (body.locations || []).some((l) => l.type === 'through');
+    const hasAlts = Number(body.alternates) > 0;
+    const locs = body.exclude_locations || [];
+    const hasCorridor = (lat) =>
+      locs.some(
+        (e) =>
+          e.heading != null &&
+          Math.abs(e.lon + 97.32) < 0.001 &&
+          Math.abs(e.lat - lat) < 0.001,
+      );
+    const avoiding = hasCorridor(32.7) && hasCorridor(32.8);
+    if (avoiding && !hasVia && !hasAlts)
+      return new Response(
+        JSON.stringify({ error: 'No path could be found for input' }),
+        { status: 400 },
+      );
+    if (avoiding && hasAlts && !hasVia)
+      return new Response(
+        JSON.stringify({ error: 'No path could be found for input' }),
+        { status: 400 },
+      );
+    if (hasVia)
+      return new Response(JSON.stringify({ trip: trip(west) }), {
+        status: 200,
+      });
+    return new Response(
+      JSON.stringify({
+        trip: trip({
+          km: 52.7,
+          min: 31.3,
+          via: ['I 35W North'],
+          shape: [BURLESON, ...I35, HASLET],
+        }),
+      }),
+      { status: 200 },
+    );
+  };
+  const router = createSystemStateRouter({
+    valhallaUrl: 'http://v',
+    rules: validateRules(RULES),
+    corridors,
+    vias: AVOID_VIAS,
+    fetchImpl,
+  });
+  const out = await router.route({ from: BURLESON, to: HASLET });
+  assert.equal(out.status, 'ok');
+  assert.match(out.chosen.label, /^via-/);
+  assert.deepEqual(out.chosen.via, [
+    'Chisholm Trail Parkway',
+    'Northwest Loop 820',
+  ]);
+  assert.ok(out.ledger.reasonCodes.includes('VIA_FALLBACK'));
+  assert.ok(requests.some((b) => Number(b.alternates) > 0));
+  assert.ok(
+    requests.some((b) => (b.locations || []).some((l) => l.type === 'through')),
+  );
+  const viaReq = requests.find((b) =>
+    (b.locations || []).some((l) => l.type === 'through'),
+  );
+  assert.ok(
+    AVOID_VIAS['burleson-haslet-avoid-i35'].some(
+      (v) =>
+        Math.abs(viaReq.locations[1].lat - v.lat) < 1e-6 &&
+        Math.abs(viaReq.locations[1].lon - v.lon) < 1e-6,
+    ),
+  );
 });

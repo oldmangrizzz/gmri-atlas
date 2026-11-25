@@ -33,6 +33,9 @@ for (const f of readdirSync(path.join(here, 'corridors')).filter((n) =>
   const c = JSON.parse(readFileSync(path.join(here, 'corridors', f), 'utf8'));
   corridors[c.rule] = c;
 }
+const vias = JSON.parse(
+  readFileSync(path.join(here, 'avoid-vias.json'), 'utf8'),
+);
 const gazetteer = JSON.parse(
   readFileSync(
     path.join(here, '..', 'data', 'dfw-gazetteer-core.json'),
@@ -96,6 +99,7 @@ const router = createSystemStateRouter({
   valhallaUrl: process.env.GEV_VALHALLA_URL || 'http://127.0.0.1:8813',
   rules,
   corridors,
+  vias,
   closures,
   liveTraffic,
   mapboxTraffic,
