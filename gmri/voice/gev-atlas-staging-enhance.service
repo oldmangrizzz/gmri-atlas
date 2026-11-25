@@ -1,0 +1,32 @@
+[Unit]
+Description=GEV Atlas staging: speech enhancement and ASR gate (127.0.0.1:8816)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gev
+Group=gev
+UMask=0077
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+EnvironmentFile=/opt/gev-atlas-staging/etc/environment
+Environment=HOME=/opt/gev-atlas-staging/run/home
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PYTHONPATH=/opt/gev-atlas-staging/py/local/lib/python3.13/dist-packages
+Environment=GEV_ENHANCE_BIND=127.0.0.1
+Environment=GEV_ENHANCE_PORT=8816
+Environment=DEEPFILTER_STREAM_MODEL_DIR=/opt/gev-atlas-staging/voice-data/enhance/dfn3-512-v1
+Environment=GEV_ENHANCE_MIN_SNR_DB=-20
+Environment=GEV_ENHANCE_MIN_SPEECH=0
+Environment=GEV_ENHANCE_MIN_RMS=0.005
+WorkingDirectory=/opt/gev-atlas-staging/app/gmri/voice
+ExecStart=/usr/bin/python3 /opt/gev-atlas-staging/app/gmri/voice/enhance.py
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=gev-atlas-staging-enhance
+
+[Install]
+WantedBy=multi-user.target

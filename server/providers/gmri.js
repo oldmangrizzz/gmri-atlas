@@ -15,6 +15,7 @@
  *   GET  /api/gmri/speaker/health -> GEV_SPEAKER_URL/health
  *   POST /api/gmri/speaker/embed  -> GEV_SPEAKER_URL/embed
  *   POST /api/gmri/speaker/verify -> GEV_SPEAKER_URL/verify
+ *   POST /api/gmri/speaker/enroll -> GEV_SPEAKER_URL/enroll
  *   GET  /api/gmri/subq/status
  *   POST /api/gmri/subq/systemone        -> https://api.subq.ai/v1/systemone
  *   POST /api/gmri/subq/chat/completions -> https://api.subq.ai/v1/chat/completions
@@ -52,6 +53,7 @@ const ROUTES = {
   '/speaker/health': ['GEV_SPEAKER_URL', '/health', 'GET'],
   '/speaker/embed': ['GEV_SPEAKER_URL', '/embed', 'POST'],
   '/speaker/verify': ['GEV_SPEAKER_URL', '/verify', 'POST'],
+  '/speaker/enroll': ['GEV_SPEAKER_URL', '/enroll', 'POST'],
 };
 
 function isLoopback(req) {

@@ -237,7 +237,7 @@ test('re-enroll from someone else is not an instruction and never overwrites the
   assert.equal(scene.brief().includes('enroll my voice'), true);
 });
 
-test('an unreliable embedding is uncertain: not an instruction, still transcribed', async () => {
+test('quality.reliable does not override a matching partner score', async () => {
   const storage = memoryStore();
   const client = {
     embed: async (wav) => {
@@ -247,10 +247,12 @@ test('an unreliable embedding is uncertain: not an instruction, still transcribe
   };
   const voice = createPartnerVoice({ client, storage, threshold: 0.5 });
   await voice.enroll(['enroll-a', 'enroll-b', 'enroll-c']);
-  const fail = await voice.attribute('probe');
-  assert.equal(fail.role, 'uncertain');
-  assert.equal(fail.canInstruct, false);
+  const pass = await voice.attribute('probe');
+  assert.equal(pass.role, 'partner');
+  assert.equal(pass.canInstruct, true);
+});
 
+test('uncertain attribution is not an instruction but is still transcribed', async () => {
   const said = [];
   const runs = [];
   const scene = createSceneMemory();
@@ -263,7 +265,12 @@ test('an unreliable embedding is uncertain: not an instruction, still transcribe
       execute: async () => (runs.push('ran'), { status: 'done' }),
     },
     speak: async (s) => said.push(s),
-    attributeSpeaker: async () => fail,
+    attributeSpeaker: async () => ({
+      role: 'uncertain',
+      canInstruct: false,
+      score: 0.4,
+      embedding: [0.5, 0.5],
+    }),
     scene,
   });
   const r = await loop.onAudio(new Uint8Array([1]));

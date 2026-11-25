@@ -40,6 +40,7 @@ const GAZETTEER =
   join(HERE, '../data/dfw-gazetteer-core.json');
 const PYTHON =
   process.env.GEV_PYTHON || '/workspace/recon/voice-spike/.venv/bin/python';
+const GATE_URL = (process.env.GEV_ASR_GATE_URL || '').replace(/\/$/, '');
 
 function startSnap(path) {
   const child = spawn(PYTHON, [join(HERE, 'snap_worker.py'), path], {
@@ -131,6 +132,53 @@ function wavToSamples(buf) {
   return { samples, sampleRate: sr };
 }
 
+
+function samplesToWav(samples, sampleRate) {
+  const n = samples.length;
+  const buf = Buffer.alloc(44 + n * 2);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + n * 2, 4);
+  buf.write('WAVEfmt ', 8);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i += 1)
+    buf.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(samples[i] * 32768))), 44 + i * 2);
+  return buf;
+}
+
+async function maybeGate(samples, sampleRate) {
+  if (!GATE_URL) return { samples, sampleRate, gate: null };
+  try {
+  const res = await fetch(`${GATE_URL}/gate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'audio/wav' },
+    body: samplesToWav(samples, sampleRate),
+  });
+  if (!res.ok) return { samples, sampleRate, gate: { error: res.status } };
+  const raw = Buffer.from(await res.arrayBuffer());
+  const audio = wavToSamples(raw);
+  let gate = null;
+  const hdr = res.headers.get('x-gev-gate');
+  if (hdr) {
+    try {
+      gate = JSON.parse(hdr);
+    } catch {
+      gate = null;
+    }
+  }
+  return { ...audio, gate };
+  } catch (error) {
+    return { samples, sampleRate, gate: { error: String(error.message || error) } };
+  }
+}
+
 const t0 = Date.now();
 console.error('loading Voz…');
 const voz = await Voz.load({
@@ -160,14 +208,16 @@ const server = createServer(async (req, res) => {
         biasing: false,
         gazetteer: true,
         note: 'JS SDK has no vocabulary biasing; place names go through /snap',
+        gate: Boolean(GATE_URL),
       });
     if (req.method === 'POST' && path === '/asr') {
       const body = await readBody(req);
       const audio = wavToSamples(body);
+      const prepared = await maybeGate(audio.samples, audio.sampleRate);
       const t = Date.now();
       const result = await voz.transcribe({
-        samples: audio.samples,
-        sampleRate: audio.sampleRate,
+        samples: prepared.samples,
+        sampleRate: prepared.sampleRate,
       });
       return send(200, {
         text: result.text,
@@ -177,6 +227,7 @@ const server = createServer(async (req, res) => {
         ms: Date.now() - t,
         audio_s: audio.samples.length / audio.sampleRate,
         realtimeFactor: result.realtimeFactor,
+        gate: prepared.gate,
       });
     }
     if (req.method === 'POST' && path === '/snap') {

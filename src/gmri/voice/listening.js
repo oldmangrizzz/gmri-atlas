@@ -165,8 +165,56 @@ export function createSpeakerClient({
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
       return {
         embedding: body.embedding,
+        embeddingRaw: body.embedding_raw || null,
+        embeddingEnh: body.embedding_enh || null,
         quality: body.quality || null,
       };
+    },
+    /** Server-side quiet enrollment plus noise-augmented copies of the print. */
+    async enroll(wavs, { signal } = {}) {
+      const clips = [];
+      for (const wav of wavs || []) {
+        const buf =
+          wav instanceof ArrayBuffer
+            ? new Uint8Array(wav)
+            : wav instanceof Uint8Array
+              ? wav
+              : new Uint8Array(wav);
+        let binary = '';
+        const chunk = 0x1000;
+        for (let i = 0; i < buf.length; i += chunk) {
+          binary += String.fromCharCode(...buf.subarray(i, i + chunk));
+        }
+        clips.push(btoa(binary));
+      }
+      const res = await fetchImpl(`${trim(url)}/speaker/enroll`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clips }),
+        signal,
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      return body;
+    },
+    async verify(wav, enrollment, { signal } = {}) {
+      const print = Array.isArray(enrollment)
+        ? enrollment
+        : enrollment?.embedding
+          ? enrollment
+          : enrollment;
+      const res = await fetchImpl(`${trim(url)}/speaker/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'audio/wav',
+          'X-GEV-Speaker-Embedding': JSON.stringify(print),
+        },
+        body: wav,
+        signal,
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      return body;
     },
   };
 }
@@ -194,18 +242,35 @@ export function createPartnerVoice({
           `Need at least ${MIN_ENROLL_UTTERANCES} enrollment utterances`,
         );
       }
-      const vectors = [];
-      for (const wav of clips) {
-        const raw = await client.embed(wav);
-        vectors.push(Array.isArray(raw) ? raw : raw.embedding);
+      let enrollment;
+      if (typeof client.enroll === 'function') {
+        try {
+          const body = await client.enroll(clips);
+          if (Array.isArray(body?.embedding) && body.embedding.length) {
+            enrollment = {
+              ...body,
+              utterances: body.utterances || clips.length,
+              enrolledAt: body.enrolledAt || now(),
+            };
+          }
+        } catch {
+          enrollment = null;
+        }
       }
-      const embedding = meanEmbedding(vectors);
-      const enrollment = {
-        embedding,
-        dim: embedding.length,
-        utterances: clips.length,
-        enrolledAt: now(),
-      };
+      if (!enrollment) {
+        const vectors = [];
+        for (const wav of clips) {
+          const raw = await client.embed(wav);
+          vectors.push(Array.isArray(raw) ? raw : raw.embedding);
+        }
+        const embedding = meanEmbedding(vectors);
+        enrollment = {
+          embedding,
+          dim: embedding.length,
+          utterances: clips.length,
+          enrolledAt: now(),
+        };
+      }
       saveEnrollment(store, enrollment);
       return enrollment;
     },
@@ -223,30 +288,49 @@ export function createPartnerVoice({
     async attribute(wav) {
       const enrollment = loadEnrollment(store);
       if (!enrollment) return { role: 'skipped', canInstruct: true };
+      const floor = Number(threshold);
+      if (typeof client.verify === 'function') {
+        try {
+          const body = await client.verify(wav, enrollment);
+          const score = Number(body.score);
+          const role =
+            body.role ||
+            (score >= (body.threshold ?? floor) ? 'partner' : 'other');
+          const canInstruct =
+            typeof body.can_instruct === 'boolean'
+              ? body.can_instruct
+              : role === 'partner';
+          return {
+            role,
+            canInstruct,
+            score,
+            threshold: body.threshold ?? floor,
+            quality: body.quality || null,
+            embedding: body.embedding,
+            label: canInstruct ? 'you' : 'someone',
+          };
+        } catch {
+          // Service down: fall through to a local cosine so a command is
+          // never dropped because attribution could not run.
+        }
+      }
       const raw = await client.embed(wav);
       // Tests may stub embed as a bare vector; the live client returns
-      // { embedding, quality }.
+      // { embedding, quality }. Quality/SNR never overrides the score —
+      // a noisy but matching partner can still instruct.
+      // Local cosine is not s-norm; never apply an s-norm threshold here.
       const probe = Array.isArray(raw) ? raw : raw?.embedding;
       const quality = Array.isArray(raw) ? null : raw?.quality || null;
       const score = cosine(enrollment.embedding, probe);
-      const floor = Number(threshold);
-      if (quality && quality.reliable === false) {
-        return {
-          role: 'uncertain',
-          canInstruct: false,
-          score,
-          threshold: floor,
-          quality,
-          embedding: probe,
-          label: 'someone',
-        };
-      }
-      if (score >= floor) {
+      const localFloor = enrollment.snorm
+        ? DEFAULT_SPEAKER_THRESHOLD
+        : Number(enrollment.threshold ?? floor);
+      if (score >= localFloor) {
         return {
           role: 'partner',
           canInstruct: true,
           score,
-          threshold: floor,
+          threshold: localFloor,
           quality,
           embedding: probe,
           label: 'you',
@@ -256,7 +340,7 @@ export function createPartnerVoice({
         role: 'other',
         canInstruct: false,
         score,
-        threshold: floor,
+        threshold: localFloor,
         quality,
         embedding: probe,
         label: 'someone',
