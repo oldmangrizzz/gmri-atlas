@@ -8,6 +8,23 @@
 import { createVad } from './vad.js';
 import { encodeWav16, resampleLinear } from './wav.js';
 
+/** Best-effort iOS audio session. After the mic is released, reset to playback
+ * so media (TTS) can go to a paired Bluetooth device (ELEHEAR Beyond uses
+ * A2DP for media, HFP for calls). Safari often reroutes to the speaker while
+ * getUserMedia is open (WebKit 282939). */
+export function setAudioSession(kind) {
+  const s = globalThis.navigator?.audioSession;
+  if (!s) return;
+  try {
+    if (kind === 'playback') {
+      s.type = 'playback';
+      s.type = 'auto';
+    } else if (kind === 'record') s.type = 'auto';
+  } catch {
+    /* audioSession is optional */
+  }
+}
+
 export function createSpeaker({ doc = globalThis.document } = {}) {
   let audio = null;
   let url = null;
@@ -24,11 +41,14 @@ export function createSpeaker({ doc = globalThis.document } = {}) {
   return {
     stop,
     /** Play WAV bytes; resolves when playback ends or is interrupted. */
-    play(wavBuffer) {
+    async play(wavBuffer) {
       stop();
+      setAudioSession('playback');
       url = URL.createObjectURL(new Blob([wavBuffer], { type: 'audio/wav' }));
       audio = new (doc.defaultView?.Audio || Audio)(url);
       const el = audio;
+      el.playsInline = true;
+      el.setAttribute('playsinline', '');
       return new Promise((resolve) => {
         el.onended = el.onpause = el.onerror = () => resolve();
         el.play().catch(() => resolve());
@@ -54,6 +74,9 @@ export async function startMicrophone({
       channelCount: 1,
     },
   });
+  // Phone mic on purpose: ELEHEAR Beyond does not expose raw aid-mic
+  // channels to a web app. Releasing tracks in stop() lets iOS leave HFP.
+  setAudioSession('record');
   const ctx = new AudioContext();
   const source = ctx.createMediaStreamSource(stream);
   // ScriptProcessor is deprecated but universally available; an AudioWorklet
@@ -77,6 +100,7 @@ export async function startMicrophone({
       source.disconnect();
       stream.getTracks().forEach((t) => t.stop());
       ctx.close();
+      setAudioSession('playback');
     },
   };
 }

@@ -49,14 +49,26 @@ export function setupVoice({
       let mic = null;
       return {
         loop,
-        // i18n-ignore: spoken GMRI Atlas prototype text (flag-gated), English until translated
-        label: 'Hands-free: say "Hey GEV, ..." then yes or no',
+        label:
+          // i18n-ignore: spoken GMRI Atlas prototype text (flag-gated), English until translated
+          'Hands-free: say "Hey Atlas, ..." then yes or no. Powered by Desert Ant Labs.',
         async start() {
           const { startMicrophone } = await import('./microphone.js');
-          mic = await startMicrophone({
-            onUtterance: (wav) => loop.onAudio(wav),
-            onSpeechStart: () => speaker?.stop(), // barge-in
-          });
+          const listen = async () => {
+            mic = await startMicrophone({
+              onUtterance: async (wav) => {
+                // Release the mic before the read-back so iOS can play TTS
+                // as media (A2DP to paired hearing aids) instead of staying
+                // in a call-quality session.
+                mic?.stop();
+                mic = null;
+                await loop.onAudio(wav);
+                if (!mic) await listen();
+              },
+              onSpeechStart: () => speaker?.stop(),
+            });
+          };
+          await listen();
         },
         stop() {
           mic?.stop();

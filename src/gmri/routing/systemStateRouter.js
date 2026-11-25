@@ -8,6 +8,7 @@ import { localClock, valhallaLocalDateTime } from './clock.js';
 import { distanceToLineKm, decodePolyline6, decimate } from './geo.js';
 import { activeRules, excludeLocationsFor } from './standingRules.js';
 import { inForce } from './closures.js';
+import { congestionPenalty } from './congestion.js';
 
 const DEFAULT_PENALTY_MINUTES = { major: 15, minor: 5 }; // placeholder weights: Grizz to set
 const NEAR_ROUTE_KM = 0.15;
@@ -70,6 +71,7 @@ export function createSystemStateRouter({
   rules = [],
   corridors = {},
   closures = async () => ({ items: [], feeds: [] }),
+  congestion = null,
   fetchImpl = fetch,
   penalties = DEFAULT_PENALTY_MINUTES,
 } = {}) {
@@ -155,11 +157,15 @@ export function createSystemStateRouter({
           penalty += m;
           reasons.push({ incident: c.id, minutes: m, text: c.text });
         }
+      const cong = congestionPenalty(s.shape, clock, congestion);
+      penalty += cong.minutes;
+      reasons.push(...cong.reasons);
       candidates.push({
         label: p.label,
         honorsHard: p.honorsHard,
         ...s,
         penaltyMinutes: penalty,
+        congestionMinutes: cong.minutes,
         costMinutes: s.minutes + penalty,
         reasons,
       });
@@ -186,8 +192,9 @@ export function createSystemStateRouter({
         unlocated: live.length - located.length,
         excludedPoints: closureEx.length,
       },
-      timeModel:
-        'Valhalla date_time; no historical speed tiles loaded (free-flow times)',
+      timeModel: congestion
+        ? 'Valhalla free-flow times plus corridor TCI scaled by a published hour/day envelope (no speed tiles)'
+        : 'Valhalla date_time; no historical speed tiles loaded (free-flow times)',
       candidates: candidates.map(({ shape, maneuvers, ...rest }) => rest),
       chosen: chosen?.label || null,
       reasonCodes: [
@@ -195,7 +202,7 @@ export function createSystemStateRouter({
           .filter((f) => !f.ok)
           .map((f) => `FEED_UNAVAILABLE:${f.id}`),
         ...(live.length - located.length ? ['CLOSURES_NOT_GEOCODED'] : []),
-        'NO_HISTORICAL_TRAFFIC',
+        congestion ? 'CONGESTION_TCI_ENVELOPE' : 'NO_HISTORICAL_TRAFFIC',
       ],
     };
     if (!chosen) {

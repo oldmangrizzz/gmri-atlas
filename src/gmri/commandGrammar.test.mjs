@@ -19,7 +19,7 @@ const act = (t) => {
 
 test('normalize strips wake word and courtesy', () => {
   assert.equal(
-    normalizeUtterance('Hey GEV, please show me Dallas.'),
+    normalizeUtterance('Hey Atlas, please show me Dallas.'),
     'show me dallas',
   );
 });
@@ -73,7 +73,7 @@ test('camera and tracking verbs', () => {
     amount: 'medium',
   });
   assert.equal(act('track N123AB').action, 'track_entity');
-  assert.equal(act('Hey GEV, please track N123AB.').args.query, 'N123AB');
+  assert.equal(act('Hey Atlas, please track N123AB.').args.query, 'N123AB');
   assert.equal(act('stop tracking').action, 'stop_tracking');
   assert.equal(act('nearest military aircraft').args.layerId, 'military');
   assert.equal(act('clear the map').action, 'clear_annotations');
@@ -190,7 +190,7 @@ test('backends speak local wire formats (no vendor default)', async () => {
 });
 
 test('tolerates what local ASR actually heard (Parakeet spike, 2026-11-24)', () => {
-  assert.deepEqual(act('Hey Jev, show me Fort Worth.').args, {
+  assert.deepEqual(act('Hey Atlas, show me Fort Worth.').args, {
     query: 'Fort Worth',
     viewMode: 'close',
   });

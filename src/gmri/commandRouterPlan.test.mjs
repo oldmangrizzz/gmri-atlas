@@ -18,11 +18,11 @@ test('plan snaps spoken place names to the DFW gazetteer without touching the ma
     runAction: async (n, a) => (ran.push([n, a]), { ok: true }),
     snapPlace: async (t) => snaps[t] || null,
   });
-  const p = await router.plan('Hey Jev, show me Sundon Square');
+  const p = await router.plan('Hey Atlas, show me Sundon Square');
   assert.equal(p.parsed.args.query, 'Sundance Square');
   assert.equal(p.heard.query, 'Sundon Square');
   assert.deepEqual(ran, []);
-  const r = await router.execute(p, 'Hey Jev, show me Sundon Square');
+  const r = await router.execute(p, 'Hey Atlas, show me Sundon Square');
   assert.equal(r.status, 'done');
   assert.deepEqual(ran, [
     ['fly_to_location', { query: 'Sundance Square', viewMode: 'close' }],
@@ -115,23 +115,22 @@ test('a failing snapper or planner never blocks a command', async () => {
   );
 });
 
-test('wake word: loose ASR spellings only after hey/ok; bare commands never wake', async () => {
+test('wake word is Hey Atlas; only observed mishearings are accepted', async () => {
   const { hasWakeWord } = await import('./commandGrammar.js');
   for (const t of [
-    'Hey GEV, show Dallas',
-    'Hv route from Burleson to Haslet',
-    'Hey Jiv, show earthquakes',
-    'Hev Route from Burleson to Haslet.',
-    'Heyev route from Burleson to Haslet.',
-    'Hey Jeff, show me Sundance Square',
-    'Atlas, show Plano',
-    'GEV show Plano',
+    'Hey Atlas, show Dallas',
+    'Hay Atlas, show me Haslet',
+    'Okay Atlas, show Plano',
+    'Hi Atlas.',
+    'Atlas, show earthquakes',
+    'Hey kvas, show me Haslet',
   ])
     assert.equal(hasWakeWord(t), true, t);
   for (const t of [
     'Show me Dallas.',
+    'kvas show earthquakes',
     'Jiv show earthquakes',
-    'Jeb route home',
+    'Hey GEV, show Dallas',
     'Yes.',
     'Cancel',
   ])

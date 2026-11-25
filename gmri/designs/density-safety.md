@@ -1,15 +1,15 @@
-# Design (not built): OSINT density and area safety, plus walking routes
+# OSINT density and walking routes (design; not built)
 
-Spec: situational awareness from OSINT density. **Never track individuals.**
-Pedestrian routing for someone walking a long way with a cane and a service
-animal.
+OSINT here means ordinary open-source information: published feeds and maps
+anyone can read — events, crowds, closures, weather, hazards, transit, and
+the like. The product uses that information in aggregate, as density and
+area conditions, and does not track individuals.
 
 ## Rules
-- Inputs are aggregate or about places, never about people. No faces, plates,
-  device IDs, social accounts, or per-person tracks. Anything person-level is
-  dropped at ingest, not filtered later.
-- Output is a per-cell score (H3 cell or 250 m grid) with its sources and age,
-  spoken as a read-back like every other command.
+- Inputs are about places or aggregates, not people. Faces, plates, device
+  IDs, social accounts, and per-person tracks are dropped at ingest.
+- Output is a per-cell score (H3 cell or 250 m grid) with its sources and
+  age, spoken as a read-back like every other command.
 - GEV holds the cells; it does not remember who asked.
 
 ## Candidate sources (DFW, public)
@@ -20,7 +20,8 @@ animal.
 | How busy a place is | Census ACS and LODES (daytime population by block), OSM POI counts, Trinity Metro and DART GTFS (service frequency) | Density, not people |
 | Lighting | OSM `lit=*`, city streetlight datasets where published | |
 | Weather and hazards | NWS alerts (`api.weather.gov`) | Already listed in `/feeds` |
-| Traffic volume | TxDOT AADT counts | |
+| Traffic volume | TxDOT AADT counts; the congestion model in `gmri/routing/congestion-model.json` | |
+| Events | City and venue public calendars, where published | Crowd density, not attendance lists |
 
 ## Walking route (cane + service animal)
 Valhalla `pedestrian` costing on the same DFW tiles. Checked on the box: it
@@ -33,8 +34,6 @@ OSM tags that matter: `sidewalk`, `surface`, `smoothness`, `incline`, `kerb`,
 `highway=steps`, `lit`. DFW sidewalk coverage in OSM is uneven, so the route
 says when it is walking on a road with no mapped sidewalk.
 
-## Questions for Grizz
-1. Which sources count as acceptable OSINT for you, and are any off-limits?
-2. Walking speed, the longest walk you want offered, and how steep is too steep.
-3. Should the safety score ever block a walking route (hard), or only warn?
-4. Cell size and the time window for "historical" (hour of week, last 90 days?).
+## Questions that still need Grizz
+1. Walking speed, the longest walk you want offered, and how steep is too steep.
+2. Should a low safety score ever block a walking route (hard), or only warn?

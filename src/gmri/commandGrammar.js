@@ -16,12 +16,14 @@
 
 import { voiceLayerAliasMap } from '../voice/layerManifest.js';
 
-// Wake words, including how local ASR (Parakeet int8, box 2026-11-24) actually
-// heard "GEV" from Piper voices: "Jev", "Jiv", "Jeff", and "Hv"/"Hev"/"Heyev" (the whole of "Hey GEV").
-// The loose spellings only count after "hey/ok/hi"; bare, only GEV, Hv/Hev/Heyev, Atlas
-// or God's Eye wake it.
+// Wake word is "Hey Atlas" (Grizz, 2026-11-24). Measured the same day on this
+// box against five Piper voices (lessac, amy, joe, ryan, hfc_female), seven
+// phrases each (35 utterances). Voz heard "Atlas" correctly in 35/35; it once
+// heard the prefix as "Hay Atlas" (lessac, already allowed). Parakeet int8
+// heard "Atlas" in 34/35; the only name mishearing was joe-medium "Hey Atlas."
+// -> "Hey kvas." No other name variants were observed; none are invented.
 const WAKE =
-  /^(?:(?:(?:hey|ok|okay|hi)[\s,]+)(?:gev|g\.?\s?e\.?\s?v\.?|jev|jiv|jeev|jeff|jeb|chev|gav|hv|atlas|god'?s eye)|gev|hv|hev|heyev|g\.\s?e\.\s?v\.?|atlas|god'?s eye)\b[\s,:.!]*/i;
+  /^(?:(?:(?:hey|ok|okay|hi|hay)[\s,]+)(?:atlas|kvas)|atlas)\b[\s,:.!]*/i;
 
 // Command verbs ASR mis-hears at the start of an utterance, from the same
 // spike: "route" -> "rou", "track" -> "truck". Only the first word is fixed.
@@ -32,7 +34,7 @@ const ASR_VERB_FIXES = [
 const POLITE =
   /\b(?:please|could you|can you|would you|for me|real quick|now)\b/gi;
 
-/** True when the utterance opens with a wake word ("Hey GEV", "Atlas", ...). */
+/** True when the utterance opens with a wake word ("Hey Atlas", "Atlas", ...). */
 export function hasWakeWord(text) {
   return WAKE.test(String(text ?? '').trim());
 }

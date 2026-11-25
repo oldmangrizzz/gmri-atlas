@@ -411,3 +411,54 @@ test('soft rules and incidents on the route add penalty minutes and can flip the
   });
   assert.equal(offPeak.chosen.penaltyMinutes, 15); // 10:00 local: soft rule asleep, accident still there
 });
+
+test('hour envelope is 1.0 in published weekday peaks and lower at night and weekend', async () => {
+  const { hourFactor, congestionPenalty, HOUR_FACTOR } = await import(
+    './congestion.js'
+  );
+  assert.equal(hourFactor({ day: 'Wednesday', hour: 17 }), 1);
+  assert.equal(hourFactor({ day: 'Monday', hour: 7 }), 1);
+  assert.ok(hourFactor({ day: 'Wednesday', hour: 2 }) < 0.2);
+  assert.ok(hourFactor({ day: 'Saturday', hour: 17 }) < 0.5);
+  assert.equal(HOUR_FACTOR.weekday.length, 24);
+  const model = {
+    corridors: [
+      {
+        id: 't',
+        name: 'North Fwy / IH 35W',
+        tci: 2.28,
+        points: [
+          { lat: 32.7, lon: -97.32 },
+          { lat: 32.8, lon: -97.32 },
+        ],
+      },
+    ],
+  };
+  const on = congestionPenalty(
+    [
+      { lat: 32.72, lon: -97.32 },
+      { lat: 32.78, lon: -97.32 },
+    ],
+    { day: 'Wednesday', hour: 17, hhmm: '17:00' },
+    model,
+  );
+  const off = congestionPenalty(
+    [
+      { lat: 32.72, lon: -97.32 },
+      { lat: 32.78, lon: -97.32 },
+    ],
+    { day: 'Wednesday', hour: 2, hhmm: '02:00' },
+    model,
+  );
+  assert.ok(on.minutes > off.minutes, `${on.minutes} vs ${off.minutes}`);
+  assert.ok(on.reasons[0].text.includes('IH 35W'));
+  const miss = congestionPenalty(
+    [
+      { lat: 33.1, lon: -96.8 },
+      { lat: 33.2, lon: -96.8 },
+    ],
+    { day: 'Wednesday', hour: 17, hhmm: '17:00' },
+    model,
+  );
+  assert.equal(miss.minutes, 0);
+});

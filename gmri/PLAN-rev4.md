@@ -1,153 +1,111 @@
-# GEV Phase 2 Plan — rev 4 (2026-11-24, America/Chicago)
+> Updated in place to rev 5; this file is the same text as PLAN-rev5.md.
 
-Rev 4 restates Grizz's spec exactly, records what was built on the box, and
-lists questions instead of extra features. Rev 3 is kept at
-`gev-phase2-plan.rev3-superseded.md` for history only.
+# GEV Phase 2 Plan — rev 5 (2026-11-24, America/Chicago)
+
+Rev 5 adds Grizz's answers from the same evening: wake word "Hey Atlas";
+Voz as the ASR; historical congestion from public data; OSINT as ordinary
+open-source information; phone path for ELEHEAR Beyond; watch as the future
+main I/O (distributed mic array); Omarchy as the iOS/watchOS toolchain.
+Rev 4 is kept at `gev-phase2-plan.rev4-superseded.md` for history.
 
 Repo: oldmangrizzz/gods-eye-view, local branch `gmri/phase2-local` on the box
-(`/workspace/recon/gods-eye-view`). **Not pushed. Nothing deployed.** No changes
-on the Macs, GitHub, or Proxmox.
+(`/workspace/recon/gods-eye-view`). **Not pushed. Nothing deployed.** No
+changes on the Macs, GitHub, or Proxmox.
 
-## 1. The spec (from Grizz; this is the whole scope)
-1. **Gooey protocol.** GEV is an outside system that minds use via MCP. It
-   holds no memory and is never part of a mind. Each digital team member gets
-   its own access path, later. GEV is not GrizzOS.
-2. **Voice, 100%.** No OpenAI, Gemini or Anthropic. ASR is Voz (Desert Ant Labs)
-   or Parakeet, out of the box, no per-user training. DFW accents handled at
-   runtime: gazetteer biasing plus a fixed grammar. Every command is read back
-   and confirmed. TTS is Piper with custom voices. Laya handles deterministic
-   commands; a local LLM only explains. Voice enrollment, speaker
-   verification, and target-speaker extraction for extreme noise.
-3. **Screen.** Decluttered Atlas mode: situational awareness plus satnav.
-4. **Routing = navigation + system status management.** Closures known before
-   going out (TxDOT, city, incident feeds). Historical congestion by hour and
-   day of week. Standing corridor avoids (Burleson→Haslet: avoid I-35 at all
-   costs, even though it is the straight line). Choose the route from system
-   state at that time, not shortest distance.
-5. **Density and safety.** OSINT density; never track individuals. Walking
-   routes for someone with a cane and a service animal.
-6. **North Star.** The Responder Atlas documents; the Blueprint sets the
-   architecture (local-first, Valhalla).
+GEV is not GrizzOS. GEV holds no memory and is never part of a mind.
 
-## 2. Status against the spec
+## Status against the spec
 | Spec item | Status on the box |
 |---|---|
-| 1 Gooey/MCP | Unchanged GEV MCP. New services keep no memory. Per-member access: not started (later, per spec) |
-| 2 ASR | **Built**: Parakeet TDT 0.6B v3 int8 service, DFW hotwords + gazetteer snap. Voz not downloaded (license, see §4) |
-| 2 Read-back + confirm | **Built** and verified end to end in the Atlas page with spoken audio |
-| 2 Piper TTS | **Built**: service + spoken read-backs. Custom voice not chosen yet (placeholder lessac) |
-| 2 Laya / LLM | Laya tie-break client built, **stubbed** (Laya not reachable from the box). LLM explain-only path unchanged |
-| 2 Enrollment / verification / extraction | **Design only**: `gmri/designs/speaker-verification.md` |
-| 3 Atlas declutter | Atlas mode behind `?gmri=atlas` (rev 2 work) plus a Listen button |
-| 4 Closures | Feeds verified and polled; **most closures not geocoded yet** (see §5) |
-| 4 Historical congestion | **Not built**: no historical traffic data on hand |
-| 4 Standing avoids | **Built**: format + I-35 rule, enforced in Valhalla, refused out loud if it can't be kept |
-| 4 System-state choice | **Built** (first pass): candidates scored on rules, incidents, clock; ledger with reason codes |
-| 5 Density/safety + walking | **Design only**: `gmri/designs/density-safety.md` |
+| 1 Gooey/MCP | Unchanged GEV MCP. New services keep no memory. Per-member access: later |
+| 2 ASR | **Voz is the ASR backend** (`gmri/voice/asr_service.mjs`). Parakeet int8 remains for comparison. License recorded accurately (CLI MIT; Voz is Source-Available, not MIT) — see `gmri/voice/VOZ-LICENSE.md` and `gmri/README.md` |
+| 2 Wake word | **Hey Atlas**. Only measured variants added (Voz: "Atlas" 35/35, one "Hay Atlas"; Parakeet: 34/35, one "Hey kvas") |
+| 2 Read-back + confirm | Built. Confirm window starts after the read-back finishes |
+| 2 Piper TTS | Built. Custom voice still not chosen (placeholder lessac) |
+| 2 Laya / LLM | Client built, stubbed (Laya not reachable). LLM explain-only unchanged |
+| 2 Enrollment / verification / distributed array | **Design only**: `gmri/designs/speaker-verification.md` |
+| 2 Phone + ELEHEAR Beyond | **Design + feasible web path**: release the mic before TTS so iOS can play media to the aids; Listen is push-to-talk. See `gmri/designs/phone-hearing-aids.md` |
+| 2 Watch as main I/O | **Target architecture, not built.** Watch mic/speaker/haptics → phone relay (ELEHEAR + GEV). Toolchain: `gmri/designs/omarchy-apple-toolchain.md` |
+| 3 Atlas declutter | Atlas mode behind `?gmri=atlas`, Listen button, larger on touch |
+| 4 Closures | Feeds verified; most city closures still not geocoded |
+| 4 Historical congestion | **Built (first pass)**: TCI from TxDOT Top 100 2026 (Dallas/Fort Worth, 47 segments) and NCTCOG CMP (125 segments), scaled by a published weekday/weekend hour envelope (FHWA UCR peaks). Not observed speeds by hour. `gmri/routing/congestion-model.json` |
+| 4 Standing avoids | Built (I-35 Burleson→Haslet) |
+| 4 System-state choice | Built; now includes the congestion envelope |
+| 5 Density / walking | Design only; OSINT wording corrected |
 | 6 Local-first, Valhalla | Valhalla 3.9.3 DFW tiles on the box |
 
-## 3. Built this round (files)
-- `gmri/voice/` ASR and TTS services, gazetteer snap. `gmri/gazetteer/` OSM
-  builder. `gmri/data/` hotwords and core gazetteer. `gmri/eval/` ASR eval.
-- `gmri/routing/` standing-avoid rules, corridor builder, route service.
-- `src/gmri/voice/` voice loop, VAD, mic/speaker, read-back, service clients.
-- `src/gmri/routing/` clock, geo, standing rules, closures, system-state router.
-- `server/providers/gmri.js` same-origin `/api/gmri/*` proxy (off unless env set,
-  loopback only) because the page CSP blocks plain-http local services.
-- Router now plans, reads back, then executes; wake word required for new
-  commands. See `gmri/README.md`.
+## Target voice architecture
+```
+Watch (mic, speaker, haptics)  — main I/O, model not chosen yet
+  → iPhone app (relay, optional phone mic as a second channel)
+      → GEV (Voz ASR, grammar, routing, Piper TTS)
+      → iPhone plays TTS to ELEHEAR Beyond over Bluetooth A2DP
+```
+The web voice loop already takes audio or text in and speak() out, so the
+watch app does not require a new command path. Built and signed on Omarchy
+(no Xcode app, no Mac). Distributed capture (watch + phone + two aids, each
+aid having two on-device mics) is the core of the noise design; what each
+device actually exposes is in `speaker-verification.md`.
 
-## 4. ASR results (honest)
-Model: Parakeet TDT 0.6B v3 int8 via sherpa-onnx. Run 2, 2026-11-24.
-**Set A — Speech Accent Archive** (Weinberger & Kelley, GMU, CC BY-NC-SA 4.0,
-https://accent.gmu.edu), "Please call Stella" read passage. WER %:
+## ASR notes and licensing
+Voz is NVIDIA Parakeet TDT 0.6B v3, converted and compressed, weights
+otherwise unchanged (Desert Ant docs). The JS SDK has no vocabulary
+biasing; gazetteer snap is the second layer. "Powered by Desert Ant Labs"
+is on the Listen control.
 
-| Group | n | greedy | beam | beam + hotwords 1.5 | beam + hotwords 3.0 |
-|---|---|---|---|---|---|
-| Texas-born native English | 11 | 1.71 | 0.79 | 0.53 | 0.40 |
-| Other US South | 20 | 6.30 | 5.36 | 3.33 | 2.75 |
-| Other US ("standard") | 20 | 4.49 | 2.75 | 1.16 | 0.58 |
+The CLI is MIT. Voz's shipped `LICENSE.md` points to Source-Available
+License **v1.0**. The vendor **latest** is **v1.1** (30 Oct 2026), which
+states a no-opt-out license check on model load (install ID and app
+details, not audio). This box accepted those terms by installing and
+loading Voz for the local prototype.
 
-Read speech of a fixed passage, small n; run-to-run variance seen ≈ ±0.7 points.
-It says the base model is not bad on Texas speakers reading aloud. It does not
-measure field speech.
+Benchmark comparison used the same Speech Accent Archive Set A and the same
+synthetic DFW commands as rev 4 (place seed 7, noise seed 3; commands still
+say "Hey GEV" so the numbers are apples-to-apples). SAA recordings:
+Weinberger & Kelley, George Mason University, CC BY-NC-SA 4.0,
+https://accent.gmu.edu. Voz has no JS vocabulary biasing; the second
+column on DFW place accuracy is gazetteer snap only. Wall time: Voz 643 s
+(`asr-eval-voz.json`), Parakeet run 2 729 s with more decode variants
+(`asr-eval2.json`). Both on this box's CPU.
 
-**Set B — synthetic DFW commands** (30 commands × 5 stock Piper US voices ×
-clean / 5 dB / 0 dB white noise). Place-name accuracy %:
+SAA word error rate, percent (lower is better):
 
-| | greedy | beam | beam+hotwords | beam+snap | beam+hotwords+snap |
-|---|---|---|---|---|---|
-| clean | 44.0 | 50.2 | 60.4 | 95.1 | 93.8 |
-| 5 dB | 37.8 | 38.7 | 48.0 | 74.2 | 76.4 |
-| 0 dB | 15.6 | 19.1 | 22.7 | 39.1 | 39.1 |
+| group | n | Parakeet plain | beam | hot 1.5 | hot 3.0 | Voz |
+|---|---:|---:|---:|---:|---:|---:|
+| texas | 11 | 1.71 | 0.79 | 0.53 | 0.40 | 0.26 |
+| south_other | 20 | 6.30 | 5.36 | 3.33 | 2.75 | 2.39 |
+| standard | 20 | 4.49 | 2.75 | 1.16 | 0.58 | 0.07 |
 
-Gazetteer snapping does most of the work; hotwords add a little in noise and
-can occasionally mangle long names. Synthetic voices are not DFW accents and
-white noise is not a fire scene. **Real accented in-domain recordings are
-still needed.**
+DFW place-name / noise set, 5 Piper voices × 30 places × 3 conditions
+(150 utterances each):
 
-## 5. Routing results
-Live Valhalla, Wednesday 17:00 local, free-flow (no predicted-traffic data):
-Burleson→Haslet direct 52.7 km / 31 min via I-35W. With the standing avoid:
-75.0 km / 59 min via Crowley Rd, FM 731, FM 1187, US 377, Loop 820, FM 156;
-spoken as "That adds about 27 minutes over the direct route."
-Feeds checked 2026-11-24: Fort Worth current accidents (ArcGIS GeoJSON, no
-key); Dallas Police active calls (text, no key); Fort Worth weekly closures
-(HTML, 375 rows); NWS alerts (listed only); DriveTexas WZDx (401 without a
-key; keys by request for emergency-management use). 286 closures in force,
-284 not yet geocoded.
-Known gap: the map line is redrawn by GEV's existing route provider through
-12 waypoints, so its time can differ from Valhalla's (68 vs 59 min seen).
+| condition | PK WER plain | beam | hot 1.5 | Voz WER | PK place greedy | PK beam+hot | PK beam+hot+snap | Voz place | Voz+snap |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| clean | 26.34 | 21.79 | 20.80 | 18.75 | 44.0 | 60.4 | 93.8 | 53.8 | 97.8 |
+| SNR 5 dB | 31.16 | 29.02 | 28.30 | 24.38 | 37.8 | 48.0 | 76.4 | 43.1 | 85.8 |
+| SNR 0 dB | 46.34 | 46.70 | 46.52 | 36.52 | 15.6 | 22.7 | 39.1 | 28.4 | 58.2 |
 
-## 6. Next, in order (only spec items)
-1. Answer the questions in §8.
-2. Geocode city closures (street + cross street) so they affect routes.
-3. Historical congestion by hour/day: needs a data source or Grizz's own windows.
-4. Voz in place of Parakeet once licensed.
-5. Speaker enrollment/verification/extraction (design ready).
-6. Density/safety cells and the walking profile (design ready).
-7. Per-team-member MCP access paths.
-8. Deploy to CT112 only when Grizz says so.
+Voz wins every WER column, including against Parakeet with hotwords, and
+Voz+snap is the best place accuracy in every noise condition. Snap is doing
+most of the place-name recovery for both engines. Raw Voz place accuracy
+without snap sits between Parakeet greedy and Parakeet beam+hotwords.
 
-## 7. Server inventory (read-only, 2026-11-24 ~22:55 CST; nothing changed)
-**CT112 `gev`** (295 GB disk, 16 GB used; earlier 94%-full note is obsolete):
-- `/opt/gods-eye-view` → `/opt/gev/releases/gev-59d27a4bdfd9-20261125T041306Z`:
-  **upstream bilawalsidhu/gods-eye-view main @ 59d27a4** (PR #1931), activated
-  by `gev-maintenance` at 22:13 CST. A second build of the same commit (22:45 CST)
-  exists. Local edits on top: `server/mcp/plugin.js` (adds `GEV_MCP_REMOTE_TOKEN`
-  bearer gate for mesh MCP), `package.json`/lock (pinned happy-dom 21.0.4,
-  @vue/test-utils 2.4.11), `src/tools/localRoute.test.mjs`, `GEV-RELEASE.json`.
-  None of our `gmri/phase2-local` work is deployed.
-- `/opt/gods-eye-view.pre-grizos-backup` (an older GEV backup) is a **dangling
-  symlink** to a release that no longer exists. Other releases: gev-43a67f9ae224
-  (Nov 2), gev-grizos-5460ff9, gev2-702edc3, gev2-d887f5f.
-- Running: `gev.service` (vite on :443 via `/etc/gev/vite-https.config.mjs`, user
-  gev), nginx :80/:4173, `gev-kiosk` + `gev-xorg` (physical panel),
-  `gmri-gev-gateway` (python, 127.0.0.1:8766), netbird. Disabled:
-  `gev-voice-agent`.
-- gev.service env names: PATH, HOME, GEV_ALLOWED_HOSTS, NODE_EXTRA_CA_CERTS,
-  OVERPASS_UPSTREAMS, CCTV_TXDOT_ENABLED/DISTRICTS/MAX_SOURCES, CCTV_PREFER_AUSTIN,
-  CCTV_MAX_SOURCES, FIRMS_MAP_KEY, TOMTOM_API_KEY, TOMTOM_DAILY_TILE_BUDGET
-  (API keys sit inline in systemd drop-ins).
-- `/opt/gev-voice-agent`: LiveKit mic/speaker bridge only (agent.py, 131 lines:
-  arecord/aplay 48 kHz ↔ LiveKit room). No ASR/TTS/LLM inside. Env names:
-  LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET, ROOM, IDENTITY, ICE_SERVERS.
-  Last log 2026-10-24 19:18 CDT.
-**CT109 `tts`** (2 cores, 2 GB, 8 GB disk): `voice-router.service` (FastAPI +
-embedded Piper 1.8.0, :8090, token auth; `/v1/speech`, `/healthz` ok). Voices in
-`/opt/piper-voices`: lessac, ryan, plainkeeper (all en_US medium, 22.05 kHz;
-**plainkeeper is byte-identical to lessac**, so no custom voice yet). Env names:
-VOICE_ROUTER_TOKEN, LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET, PYTHONPATH.
+## Congestion model resolution
+Corridor-level **peak/annual travel-time index**, not hour-by-hour speeds.
+Hour shape: FHWA Urban Congestion Reports weekday peaks 6–9 and 16–19 as
+1.0, with a non-zero midday shoulder (TTI 2025 UMR notes delay spreading
+out of the traditional peaks; the PDF itself 403'd from this box). Unused:
+TxDOT AADT (annual only), NCTCOG 2026 LoC (three regional polygons),
+STARS II (no bulk API used), DriveTexas/INRIX raw speeds (no key).
 
-## 8. Questions for Grizz
-1. Voz: accept License v1.1 with phone-home, or request the offline license?
-2. DriveTexas key: request one under your EMS role?
-3. Penalty weights for incidents (placeholders: major 15 min, minor 5 min)?
-4. Should every command need "yes", or can view-only commands ("show me…") skip it?
-5. Which custom Piper voice is GEV's? (CT109 has lessac, ryan, and
-   "plainkeeper", which is byte-identical to lessac.)
-6. Congestion windows you already know (corridor, days, hours)?
-7. Which Laya instance and address should GEV call?
-8. Which field mic/headset will you use?
-9. Wake word: Parakeet hears "GEV" as Jev/Jiv/Jeff/Hv. Keep "Hey GEV" with
-   those aliases, or choose a word that is easier to hear?
+## Questions that still need Grizz
+1. Which Apple Watch will you wear? (the app is planned around whatever it is)
+2. Which custom Piper voice is GEV's?
+3. Request a DriveTexas key under your EMS role?
+4. Incident penalty weights (placeholders still 15 / 5 minutes)?
+5. Does every command need "yes", or can "show me…" skip confirmation?
+6. Which Laya instance and address should GEV call?
+7. Walking: preferred speed, longest walk, how steep is too steep, and
+   whether a low area score should block a walk or only warn?
+8. For a kiosk or air-gapped box, request Voz's offline license
+   (licensing@desertant.com), or is the ordinary check acceptable?

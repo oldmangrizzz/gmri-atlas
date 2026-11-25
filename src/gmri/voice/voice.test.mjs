@@ -55,7 +55,7 @@ test('confirmation words, including radio speech and ASR forms', () => {
     'copy that',
     'Roger',
     'go ahead',
-    'Hey GEV, yes',
+    'Hey Atlas, yes',
   ])
     assert.equal(confirmationOf(y), 'yes', y);
   for (const n of [
@@ -93,7 +93,7 @@ test('read-back text names the action and asks for confirmation', () => {
     readBackText({ action: 'x', readBack: 'Route Burleson to Haslet: 75 km.' }),
     'Route Burleson to Haslet: 75 km. Confirm?',
   );
-  assert.equal(hasWakeWord('Hey Jev, show me Fort Worth'), true);
+  assert.equal(hasWakeWord('Hey Atlas, show me Fort Worth'), true);
   assert.equal(hasWakeWord('show me Fort Worth'), false);
 });
 
@@ -132,17 +132,20 @@ test('voice loop: wake word required, read back, yes runs, no cancels, nothing r
     now: () => t,
   });
   assert.equal((await loop.onText('show me Dallas')).type, 'ignored');
-  assert.equal((await loop.onText('Hey GEV, show me Haslet')).type, 'readback');
+  assert.equal(
+    (await loop.onText('Hey Atlas, show me Haslet')).type,
+    'readback',
+  );
   assert.equal(said.at(-1), 'Show Haslet. Confirm?');
   assert.deepEqual(router.ran, []);
   assert.equal((await loop.onText('uh what')).type, 'awaiting_confirmation');
   assert.equal((await loop.onText('Yes.')).type, 'done');
   assert.deepEqual(router.ran, ['Haslet']);
-  await loop.onText('Hey GEV, show me Burleson');
+  await loop.onText('Hey Atlas, show me Burleson');
   assert.equal((await loop.onText('negative')).type, 'cancelled');
   assert.deepEqual(router.ran, ['Haslet']);
   // Read-back expires: a late "yes" does not run anything.
-  await loop.onText('Hey GEV, show me Azle');
+  await loop.onText('Hey Atlas, show me Azle');
   t += 11000;
   assert.equal((await loop.onText('yes')).type, 'ignored');
   assert.deepEqual(router.ran, ['Haslet']);
@@ -158,7 +161,10 @@ test('confirm window opens after a long read-back finishes speaking', async () =
       t += 25000;
     },
   });
-  assert.equal((await loop.onText('Hey GEV, show me Haslet')).type, 'readback');
+  assert.equal(
+    (await loop.onText('Hey Atlas, show me Haslet')).type,
+    'readback',
+  );
   t += 3000;
   assert.equal((await loop.onText('Yes.')).type, 'done');
   assert.deepEqual(router.ran, ['Haslet']);
@@ -168,7 +174,7 @@ test('voice loop speaks misses instead of running them, and audio goes through A
   const said = [];
   const router = fakeRouter();
   const loop = createVoiceLoop({
-    transcribe: async () => ({ text: 'Hey GEV, flibber' }),
+    transcribe: async () => ({ text: 'Hey Atlas, flibber' }),
     router,
     speak: async (s) => said.push(s),
   });

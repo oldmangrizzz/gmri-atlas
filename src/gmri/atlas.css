@@ -149,3 +149,12 @@ body.gmri-atlas-mode:not(.gmri-atlas-intel) [data-gev-view='context'] {
   border-color: #3fb7c8;
   color: #3fb7c8;
 }
+
+@media (pointer: coarse) {
+  .gmri-listen,
+  .gmri-send {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 10px 16px;
+  }
+}

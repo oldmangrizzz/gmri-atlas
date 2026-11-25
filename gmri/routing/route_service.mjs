@@ -57,11 +57,21 @@ async function closures() {
   return value;
 }
 
+let congestion = null;
+try {
+  congestion = JSON.parse(
+    readFileSync(path.join(here, 'congestion-model.json'), 'utf8'),
+  );
+} catch {
+  congestion = null;
+}
+
 const router = createSystemStateRouter({
   valhallaUrl: process.env.GEV_VALHALLA_URL || 'http://127.0.0.1:8813',
   rules,
   corridors,
   closures,
+  congestion,
 });
 
 function send(res, code, obj) {
