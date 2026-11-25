@@ -1,0 +1,122 @@
+/**
+ * Swappable explanation backends. None is the default: a router built with
+ * no explainer answers commands and says no model is connected.
+ *
+ * `createChatCompletionsExplainer` speaks the common /v1/chat/completions
+ * wire format, which llama.cpp `llama-server`, Ollama (/v1), vLLM, LM Studio
+ * and others serve locally. It is a wire format, not a vendor: point it at a
+ * local endpoint (e.g. http://127.0.0.1:8488/v1 for the Dottie lfm3 tier).
+ * @module gmri/explainBackends
+ */
+
+const SYSTEM =
+  "You explain what God's Eye View is showing. Use only the provided context. " +
+  'If the context does not contain the answer, say so. Two or three sentences.';
+
+export function createChatCompletionsExplainer({
+  baseUrl,
+  model,
+  apiKey = '',
+  fetchImpl = globalThis.fetch,
+  maxTokens = 220,
+  timeoutMs = 15000,
+} = {}) {
+  if (!baseUrl || !model) throw new TypeError('baseUrl and model are required');
+  const url = `${baseUrl.replace(/\/$/, '')}/chat/completions`;
+  return {
+    id: `chat-completions:${model}`,
+    async explain({ question, context = {}, signal }) {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), timeoutMs);
+      signal?.addEventListener('abort', () => ctl.abort(), { once: true });
+      try {
+        const res = await fetchImpl(url, {
+          method: 'POST',
+          signal: ctl.signal,
+          headers: {
+            'content-type': 'application/json',
+            ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: maxTokens,
+            temperature: 0.2,
+            messages: [
+              { role: 'system', content: SYSTEM },
+              {
+                role: 'user',
+                content: `Context:\n${JSON.stringify(context).slice(0, 6000)}\n\nQuestion: ${question}`,
+              },
+            ],
+          }),
+        });
+        if (!res.ok) throw new Error(`explainer HTTP ${res.status}`);
+        const body = await res.json();
+        return String(body?.choices?.[0]?.message?.content ?? '').trim();
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
+
+/**
+ * Laya System One client (POST /v1/systemone, as dottie-laya serves on
+ * 127.0.0.1:8473). Asks one `choice` question over the grammar's own verbs.
+ * Advisory only — see commandRouter.
+ */
+export function createLayaIntentClassifier({
+  baseUrl = 'http://127.0.0.1:8473',
+  model = 'laya-english',
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 2500,
+} = {}) {
+  const criteria = {
+    'show me': 'go to or look at a place',
+    'turn on': 'show a data layer',
+    'turn off': 'hide a data layer',
+    route: 'directions between places',
+    'zoom in': 'move the camera closer',
+    'zoom out': 'move the camera away',
+    track: 'follow an aircraft, ship or object',
+    'clear the map': 'remove drawings and routes',
+    none: 'not a map command',
+  };
+  return {
+    async choose({ utterance, signal }) {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), timeoutMs);
+      signal?.addEventListener('abort', () => ctl.abort(), { once: true });
+      try {
+        const res = await fetchImpl(
+          `${baseUrl.replace(/\/$/, '')}/v1/systemone`,
+          {
+            method: 'POST',
+            signal: ctl.signal,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              model,
+              state: { utterance, surface: "God's Eye View map command" },
+              questions: {
+                intent: {
+                  type: 'choice',
+                  instructions: 'Which map command does the utterance express?',
+                  criteria,
+                },
+              },
+            }),
+          },
+        );
+        if (!res.ok) throw new Error(`laya HTTP ${res.status}`);
+        const body = await res.json();
+        const a = body?.answers?.intent ?? {};
+        return {
+          choice: a.choice ?? 'none',
+          confidence: Number(a.confidence ?? 0),
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}

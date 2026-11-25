@@ -1,0 +1,178 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  parseCommand,
+  resolveLayer,
+  normalizeUtterance,
+} from './commandGrammar.js';
+import { createCommandRouter } from './commandRouter.js';
+import {
+  createChatCompletionsExplainer,
+  createLayaIntentClassifier,
+} from './explainBackends.js';
+
+const act = (t) => {
+  const r = parseCommand(t);
+  assert.equal(r.ok, true, `${t} -> ${JSON.stringify(r)}`);
+  return r;
+};
+
+test('normalize strips wake word and courtesy', () => {
+  assert.equal(
+    normalizeUtterance('Hey GEV, please show me Dallas.'),
+    'show me dallas',
+  );
+});
+
+test('show me a place flies there', () => {
+  const r = act('show me Fort Worth');
+  assert.equal(r.action, 'fly_to_location');
+  assert.deepEqual(r.args, { query: 'fort worth', viewMode: 'close' });
+});
+
+test('show/hide layers resolve through the GEV voice manifest', () => {
+  assert.deepEqual(act('show earthquakes').args, {
+    layerId: 'earthquakes',
+    enabled: true,
+  });
+  assert.deepEqual(act('hide traffic').args, {
+    layerId: 'traffic',
+    enabled: false,
+  });
+  assert.deepEqual(act('turn satellites off').args, {
+    layerId: 'satellites',
+    enabled: false,
+  });
+  assert.equal(resolveLayer('the earthquake layer'), 'earthquakes');
+});
+
+test('routes map to annotate_map route with mode', () => {
+  const r = act('route from Fort Worth to Dallas by car');
+  assert.equal(r.action, 'annotate_map');
+  assert.deepEqual(r.args.annotations[0], {
+    type: 'route',
+    target: 'fort worth',
+    toTarget: 'dallas',
+    mode: 'driving',
+  });
+  assert.equal(
+    act('directions from a to b walking').args.annotations[0].mode,
+    'walking',
+  );
+  assert.equal(parseCommand('route this').kind, 'clarify');
+  assert.equal(parseCommand('route to Dallas').need, 'origin');
+  assert.equal(act('fly the route fast').args.speed, 'fast');
+});
+
+test('camera and tracking verbs', () => {
+  assert.deepEqual(act('zoom in a little').args, {
+    direction: 'in',
+    amount: 'little',
+  });
+  assert.deepEqual(act('zoom out').args, {
+    direction: 'out',
+    amount: 'medium',
+  });
+  assert.equal(act('track N123AB').action, 'track_entity');
+  assert.equal(act('stop tracking').action, 'stop_tracking');
+  assert.equal(act('nearest military aircraft').args.layerId, 'military');
+  assert.equal(act('clear the map').action, 'clear_annotations');
+  assert.equal(act('whole globe').action, 'zoom_to_globe');
+  assert.deepEqual(act('street view at Sundance Square').args, {
+    query: 'sundance square',
+  });
+});
+
+test('explanations are separated from commands; unknowns are not guessed', () => {
+  assert.equal(parseCommand('explain this fire perimeter').kind, 'explain');
+  assert.equal(parseCommand('banana phone').kind, 'no_match');
+  assert.equal(parseCommand('turn on unicorns').kind, 'clarify');
+});
+
+test('every grammar action exists in the GEV action schemas', async () => {
+  const { GEV_ACTION_SCHEMAS } = await import('../voice/actionSchemas.js');
+  const names = new Set(GEV_ACTION_SCHEMAS.map((s) => s.name));
+  for (const t of [
+    'show me x',
+    'show earthquakes',
+    'route from a to b',
+    'fly the route',
+    'zoom in',
+    'track x',
+    'stop tracking',
+    'stop',
+    'nearest aircraft',
+    'clear the map',
+    'whole globe',
+    'street view',
+  ])
+    assert.ok(names.has(parseCommand(t).action), t);
+});
+
+test('router runs actions, stamps receipts, keeps no memory', async () => {
+  const calls = [];
+  const receipts = [];
+  const router = createCommandRouter({
+    runAction: async (n, a, o) => {
+      calls.push([n, a, o.agentStamp]);
+      return { ok: true, say: 'done' };
+    },
+    audit: (r) => receipts.push(r),
+  });
+  const r = await router.handle('show earthquakes', { agentStamp: 'dottie' });
+  assert.equal(r.status, 'done');
+  assert.equal(calls[0][2], 'dottie');
+  assert.equal(receipts[0].agentStamp, 'dottie');
+  assert.equal((await router.handle('explain the map')).status, 'unavailable');
+  assert.equal((await router.handle('route this')).status, 'clarify');
+});
+
+test('Laya tie-break is advisory and still grammar-checked', async () => {
+  const runs = [];
+  const laya = { choose: async () => ({ choice: 'turn on', confidence: 0.9 }) };
+  const router = createCommandRouter({
+    runAction: async (n, a) => {
+      runs.push([n, a]);
+      return { ok: true };
+    },
+    laya,
+  });
+  const r = await router.handle('can i see earthquakes');
+  assert.equal(r.via, 'laya');
+  assert.deepEqual(runs[0], [
+    'set_layer_visibility',
+    { layerId: 'earthquakes', enabled: true },
+  ]);
+  const low = createCommandRouter({
+    runAction: async () => ({ ok: true }),
+    laya: { choose: async () => ({ choice: 'turn on', confidence: 0.3 }) },
+  });
+  assert.equal((await low.handle('can i see earthquakes')).status, 'no_match');
+});
+
+test('backends speak local wire formats (no vendor default)', async () => {
+  let seen;
+  const fetchImpl = async (url, init) => {
+    seen = [url, JSON.parse(init.body)];
+    return {
+      ok: true,
+      json: async () =>
+        url.endsWith('systemone')
+          ? { answers: { intent: { choice: 'route', confidence: 0.8 } } }
+          : { choices: [{ message: { content: 'It is a fire.' } }] },
+    };
+  };
+  const ex = createChatCompletionsExplainer({
+    baseUrl: 'http://127.0.0.1:8488/v1',
+    model: 'lfm3',
+    fetchImpl,
+  });
+  assert.equal(await ex.explain({ question: 'q' }), 'It is a fire.');
+  assert.equal(seen[0], 'http://127.0.0.1:8488/v1/chat/completions');
+  const laya = createLayaIntentClassifier({ fetchImpl });
+  assert.deepEqual(await laya.choose({ utterance: 'x' }), {
+    choice: 'route',
+    confidence: 0.8,
+  });
+  assert.equal(seen[1].questions.intent.type, 'choice');
+});

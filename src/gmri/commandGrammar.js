@@ -1,0 +1,280 @@
+/**
+ * GMRI deterministic command grammar for God's Eye View.
+ *
+ * Text in (from any ASR, a keyboard, or a digital team member), one GEV
+ * action out, with no language model in the path. The same utterance always
+ * yields the same action. Anything the grammar cannot place is returned as
+ * `explain` or `no_match`; it is never guessed.
+ *
+ * Output actions are the existing GEV action names and argument shapes
+ * (src/voice/actionSchemas.js), so the result can be handed straight to the
+ * existing runner (`voiceCommands.runner(name, args)` / createGevActionRunner).
+ *
+ * Pure: no DOM, Cesium, network or Node imports.
+ * @module gmri/commandGrammar
+ */
+
+import { voiceLayerAliasMap } from '../voice/layerManifest.js';
+
+const WAKE =
+  /^(?:(?:hey|ok|okay)\s+)?(?:gev|g\.e\.v\.|atlas|god'?s eye)\b[\s,:]*/i;
+const POLITE =
+  /\b(?:please|could you|can you|would you|for me|real quick|now)\b/gi;
+
+/** Lower-case, strip wake word, courtesy words and trailing punctuation. */
+export function normalizeUtterance(text) {
+  return String(text ?? '')
+    .trim()
+    .replace(WAKE, '')
+    .replace(POLITE, ' ')
+    .replace(/[.!?]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+const MODE_WORDS = [
+  [/\b(?:on foot|walk(?:ing)?)\b/, 'walking'],
+  [/\b(?:bike|bicycle|cycl(?:e|ing))\b/, 'cycling'],
+  [/\b(?:car|driv(?:e|ing)|by road)\b/, 'driving'],
+];
+
+function routeMode(text) {
+  for (const [re, mode] of MODE_WORDS) if (re.test(text)) return mode;
+  return 'driving';
+}
+
+function stripMode(text) {
+  return text
+    .replace(
+      /\b(?:by|on|via)?\s*(?:foot|walking|walk|bike|bicycle|cycling|car|driving|road)\b/g,
+      '',
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const ZOOM_AMOUNT = [
+  [/\b(?:a lot|way|much|far)\b/, 'lot'],
+  [/\b(?:a little|a bit|slightly|a touch)\b/, 'little'],
+];
+
+let aliasCache = null;
+function aliases() {
+  if (!aliasCache) {
+    // Longest alias first so "military flights" wins over "military".
+    aliasCache = [...voiceLayerAliasMap().entries()].sort(
+      (a, b) => b[0].length - a[0].length,
+    );
+  }
+  return aliasCache;
+}
+
+/** Resolve a spoken phrase to a toggleable GEV layer id, or null. */
+export function resolveLayer(phrase) {
+  const p = String(phrase || '')
+    .toLowerCase()
+    .replace(/\b(?:the|layer|layers|data|feed|overlay|all)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!p) return null;
+  for (const [alias, id] of aliases()) {
+    if (p === alias) return id;
+  }
+  // Plural/singular tolerance: "earthquake" -> "earthquakes", "fires" -> alias.
+  for (const [alias, id] of aliases()) {
+    if (p + 's' === alias || p === alias + 's') return id;
+  }
+  return null;
+}
+
+const ok = (rule, action, args = {}) => ({
+  ok: true,
+  kind: 'action',
+  rule,
+  action,
+  args,
+});
+
+/**
+ * Parse one utterance.
+ * @returns {{ok:true,kind:'action',rule:string,action:string,args:object}
+ *   | {ok:false,kind:'explain',question:string}
+ *   | {ok:false,kind:'clarify',rule:string,need:string,partial?:object}
+ *   | {ok:false,kind:'no_match',text:string}}
+ */
+export function parseCommand(input) {
+  const text = normalizeUtterance(input);
+  if (!text) return { ok: false, kind: 'no_match', text };
+  let m;
+
+  // --- stop / clear / reset -------------------------------------------------
+  if (/^(?:stop tracking|stop following|let it go|release)$/.test(text))
+    return ok('stop_tracking', 'stop_tracking');
+  if (/^(?:stop|stop moving|hold|freeze)(?: (?:the )?camera)?$/.test(text))
+    return ok('stop_camera', 'move_camera', { motion: 'stop' });
+  if (
+    /^clear(?: the)? (?:map|annotations|marks|markers|routes?|pins)$/.test(text)
+  )
+    return ok('clear', 'clear_annotations');
+  if (
+    /^(?:show (?:me )?the (?:whole )?(?:globe|earth|world)|zoom (?:all the way )?out to (?:the )?(?:globe|earth|world)|(?:whole|full) globe|reset view)$/.test(
+      text,
+    )
+  )
+    return ok('globe', 'zoom_to_globe');
+
+  // --- zoom -----------------------------------------------------------------
+  if ((m = text.match(/^zoom (in|out)\b(.*)$/))) {
+    const amount = ZOOM_AMOUNT.find(([re]) => re.test(m[2]))?.[1] ?? 'medium';
+    return ok('zoom', 'adjust_camera_zoom', { direction: m[1], amount });
+  }
+
+  // --- routes ("route this", "route from A to B", "directions to B") ----------
+  if (/^(?:fly|ride|follow|play) (?:the |that |this )?route\b/.test(text)) {
+    const speed = /\bfast\b/.test(text)
+      ? 'fast'
+      : /\bslow\b/.test(text)
+        ? 'slow'
+        : 'normal';
+    return ok('fly_route', 'fly_route', { speed });
+  }
+  if (
+    (m = text.match(
+      /^(?:route|directions|navigate|get directions|how do i get|take me)\b\s*(.*)$/,
+    ))
+  ) {
+    const mode = routeMode(m[1]);
+    const rest = stripMode(m[1]).replace(/^(?:me\s+)?/, '');
+    const fromTo = rest.match(/^from (.+?) to (.+)$/);
+    if (fromTo)
+      return ok('route_from_to', 'annotate_map', {
+        annotations: [
+          { type: 'route', target: fromTo[1], toTarget: fromTo[2], mode },
+        ],
+      });
+    const toOnly = rest.match(/^(?:to|towards?) (.+)$/);
+    if (toOnly)
+      return {
+        ok: false,
+        kind: 'clarify',
+        rule: 'route_to',
+        need: 'origin',
+        partial: { toTarget: toOnly[1], mode },
+      };
+    if (/^(?:this|that|it|here|there)?$/.test(rest))
+      return {
+        ok: false,
+        kind: 'clarify',
+        rule: 'route_this',
+        need: 'origin_and_destination',
+        partial: { mode },
+      };
+  }
+
+  // --- tracking / nearest aircraft -------------------------------------------
+  if (
+    (m = text.match(
+      /^(?:nearest|closest) (military )?(?:aircraft|plane|flight|jet)(?: (?:to|near) (.+))?$/,
+    ))
+  )
+    return ok('nearest_aircraft', 'select_nearest_aircraft', {
+      layerId: m[1] ? 'military' : 'flights',
+      ...(m[2] ? { locationQuery: m[2] } : {}),
+    });
+  if ((m = text.match(/^(?:track|follow|lock on(?: to)?) (.+)$/)))
+    return ok('track', 'track_entity', { query: m[1] });
+
+  // --- street level ---------------------------------------------------------
+  if (
+    (m = text.match(
+      /^(?:show (?:me )?)?street (?:level|view)(?: (?:at|of|in|for) (.+))?$/,
+    ))
+  )
+    return ok('street_level', 'show_street_level', m[1] ? { query: m[1] } : {});
+
+  // --- layers on / off ------------------------------------------------------
+  if ((m = text.match(/^(?:hide|turn off|disable|remove|kill|drop) (.+)$/))) {
+    const layerId = resolveLayer(m[1]);
+    if (layerId)
+      return ok('layer_off', 'set_layer_visibility', {
+        layerId,
+        enabled: false,
+      });
+    return {
+      ok: false,
+      kind: 'clarify',
+      rule: 'layer_off',
+      need: 'layer',
+      partial: { phrase: m[1] },
+    };
+  }
+  if (
+    (m = text.match(
+      /^(?:turn on|enable|add|overlay|show(?: me)?|display|put up) (.+)$/,
+    ))
+  ) {
+    const phrase = m[1].replace(/\s+(?:on|up)$/, '');
+    const layerId = resolveLayer(phrase);
+    if (layerId)
+      return ok('layer_on', 'set_layer_visibility', { layerId, enabled: true });
+    if (!/^(?:show|display)/.test(text))
+      return {
+        ok: false,
+        kind: 'clarify',
+        rule: 'layer_on',
+        need: 'layer',
+        partial: { phrase },
+      };
+    // "show me X" where X is not a layer is a place.
+    if (/^(?:show|display)/.test(text))
+      return ok('show_place', 'fly_to_location', {
+        query: phrase,
+        viewMode: 'close',
+      });
+  }
+  if ((m = text.match(/^(?:turn|switch) (.+?) (on|off)$/))) {
+    const layerId = resolveLayer(m[1]);
+    if (layerId)
+      return ok('layer_toggle', 'set_layer_visibility', {
+        layerId,
+        enabled: m[2] === 'on',
+      });
+  }
+
+  // --- go to a place --------------------------------------------------------
+  if (
+    (m = text.match(
+      /^(?:fly (?:me )?to|go to|take me to|jump to|zoom (?:in )?(?:to|on)|center on|find|where is|locate) (.+)$/,
+    ))
+  )
+    return ok('goto', 'fly_to_location', { query: m[1], viewMode: 'close' });
+
+  // --- explanation: the only path that may reach a language model ------------
+  if (
+    /^(?:explain|why|what(?:'s| is| are| was)?|who|how come|tell me about|describe|brief me|summari[sz]e)\b/.test(
+      text,
+    )
+  )
+    return { ok: false, kind: 'explain', question: text };
+
+  return { ok: false, kind: 'no_match', text };
+}
+
+/** The rule table, for documentation and for a team member's tool card. */
+export const GRAMMAR_EXAMPLES = Object.freeze([
+  ['show me Fort Worth', 'fly_to_location'],
+  ['show earthquakes', 'set_layer_visibility'],
+  ['hide traffic', 'set_layer_visibility'],
+  ['route from Fort Worth to Dallas by car', 'annotate_map(route)'],
+  ['route this', 'clarify(origin_and_destination)'],
+  ['fly the route', 'fly_route'],
+  ['zoom in a little', 'adjust_camera_zoom'],
+  ['track N123AB', 'track_entity'],
+  ['nearest military aircraft', 'select_nearest_aircraft'],
+  ['street view at Sundance Square', 'show_street_level'],
+  ['clear the map', 'clear_annotations'],
+  ['stop tracking', 'stop_tracking'],
+  ['whole globe', 'zoom_to_globe'],
+  ['explain this fire perimeter', 'explain → optional LLM'],
+]);
