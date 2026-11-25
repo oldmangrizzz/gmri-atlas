@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createCommandRouter } from './commandRouter.js';
+import { createCommandRouter, phraseRouteFromHere } from './commandRouter.js';
 
 const snaps = {
   'Sundon Square': {
@@ -135,4 +135,111 @@ test('wake word is Hey Atlas; only observed mishearings are accepted', async () 
     'Cancel',
   ])
     assert.equal(hasWakeWord(t), false, t);
+});
+
+test('route to X uses the device position as origin and does not ask', async () => {
+  const asked = [];
+  const shape = Array.from({ length: 20 }, (_, i) => ({
+    lat: 32.75 + i * 0.01,
+    lon: -97.33,
+  }));
+  const router = createCommandRouter({
+    runAction: async () => ({ ok: true }),
+    getLocation: async () => {
+      asked.push('gps');
+      return { lat: 32.75, lon: -97.33, source: 'gps' };
+    },
+    snapPlace: async (t) =>
+      t === 'Haslet'
+        ? { canonical: 'Haslet', lat: 32.974, lon: -97.348 }
+        : null,
+    routePlanner: {
+      route: async (q) => {
+        asked.push(q);
+        assert.equal(q.from.lat, 32.75);
+        assert.equal(q.from.lon, -97.33);
+        assert.equal(q.from.name, 'your location');
+        assert.equal(q.to.name, 'Haslet');
+        return {
+          status: 'ok',
+          say: 'Route your location to Haslet: 41 kilometers, about 35 minutes via Loop 820. Avoid I-35.',
+          chosen: { shape },
+          ledger: { chosen: 'standing-rules' },
+        };
+      },
+    },
+  });
+  const p = await router.plan('Hey Atlas, route to Haslet');
+  assert.equal(p.parsed.ok, true);
+  assert.equal(p.parsed.action, 'annotate_map');
+  assert.equal(p.parsed.args.annotations[0].here, true);
+  assert.equal(
+    p.readBack,
+    'Route to Haslet from your location: 41 kilometers, about 35 minutes via Loop 820. Avoid I-35.',
+  );
+  assert.equal(asked[0], 'gps');
+  assert.equal(asked[1].from.name, 'your location');
+});
+
+test('route to X asks for an origin only when location is denied or unavailable, and says why', async () => {
+  const denied = createCommandRouter({
+    runAction: async () => ({ ok: true }),
+    getLocation: async () => ({ error: 'denied' }),
+  });
+  const d = await denied.handle('route to Haslet');
+  assert.equal(d.status, 'clarify');
+  assert.equal(d.need, 'origin');
+  assert.match(d.say, /permission was denied/);
+  assert.match(d.say, /Route to Haslet from where\?/);
+
+  const timeout = await createCommandRouter({
+    runAction: async () => ({ ok: true }),
+    getLocation: async () => ({ error: 'timeout' }),
+  }).handle('route to Haslet');
+  assert.match(timeout.say, /in time/);
+
+  const missing = await createCommandRouter({
+    runAction: async () => ({ ok: true }),
+  }).handle('route to Haslet');
+  assert.equal(missing.status, 'clarify');
+  assert.match(missing.say, /couldn't get your location/);
+  assert.match(missing.say, /Route to Haslet from where\?/);
+});
+
+test('an explicit from-to route does not replace the origin with the device position', async () => {
+  let fromName;
+  const router = createCommandRouter({
+    runAction: async () => ({ ok: true }),
+    getLocation: async () => ({ lat: 32.75, lon: -97.33, source: 'gps' }),
+    snapPlace: async (t) => snaps[t] || null,
+    routePlanner: {
+      route: async (q) => {
+        fromName = q.from.name;
+        return {
+          status: 'ok',
+          say: 'Route Burleson to Haslet: 75 kilometers. Avoid 35.',
+          chosen: {
+            shape: [
+              { lat: 32.54, lon: -97.32 },
+              { lat: 32.97, lon: -97.35 },
+            ],
+          },
+        };
+      },
+    },
+  });
+  const p = await router.plan('route from Burleson to Haslett');
+  assert.equal(fromName, 'Burleson');
+  assert.match(p.readBack, /Route Burleson to Haslet/);
+  assert.equal(/your location/.test(p.readBack), false);
+});
+
+test('phraseRouteFromHere reorders a planner sentence around the device origin', () => {
+  assert.equal(
+    phraseRouteFromHere(
+      'Route your location to Haslet: 41 kilometers, about 35 minutes. Avoid I-35.',
+      'Haslet',
+    ),
+    'Route to Haslet from your location: 41 kilometers, about 35 minutes. Avoid I-35.',
+  );
 });

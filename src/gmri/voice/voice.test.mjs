@@ -91,6 +91,23 @@ test('read-back text names the action and asks for confirmation', () => {
     'Route from Burleson to Haslet. Confirm?',
   );
   assert.equal(
+    readBackText({
+      action: 'annotate_map',
+      args: {
+        annotations: [
+          {
+            type: 'route',
+            points: [
+              { target: 'your location', here: true, lat: 32.75, lon: -97.33 },
+              { target: 'Haslet' },
+            ],
+          },
+        ],
+      },
+    }),
+    'Route to Haslet from your location. Confirm?',
+  );
+  assert.equal(
     readBackText({ action: 'x', readBack: 'Route Burleson to Haslet: 75 km.' }),
     'Route Burleson to Haslet: 75 km. Confirm?',
   );

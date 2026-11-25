@@ -15,7 +15,11 @@ import {
   normalizeUsgsEarthquakes,
   summarizeAround,
 } from './areaAwareness.js';
-import { cameraLonLat, readCurrentLocation } from './currentLocation.js';
+import {
+  cameraLonLat,
+  classifyGeolocationError,
+  readCurrentLocation,
+} from './currentLocation.js';
 
 const origin = { lat: 32.755, lon: -97.33 };
 
@@ -304,7 +308,19 @@ test('current location prefers GPS and falls back to the camera', async () => {
     },
     application: {},
   });
-  assert.equal(denied, null);
+  assert.deepEqual(denied, { error: 'denied' });
+
+  const timeout = await readCurrentLocation({
+    geolocation: {
+      getCurrentPosition(_ok, err) {
+        err({ code: 3, message: 'Timeout expired' });
+      },
+    },
+    application: {},
+  });
+  assert.deepEqual(timeout, { error: 'timeout' });
+  assert.equal(classifyGeolocationError({ code: 1 }), 'denied');
+  assert.equal(classifyGeolocationError({ code: 2 }), 'unavailable');
 });
 
 test('weekday clock uses America/Chicago', () => {

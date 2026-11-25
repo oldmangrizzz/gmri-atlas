@@ -43,8 +43,13 @@ export function readBackText(plan) {
       return `${a.enabled ? 'Show' : 'Hide'} ${String(a.layerId).replace(/[-_]/g, ' ')}. Confirm?`;
     case 'annotate_map': {
       const r = a.annotations?.[0];
-      if (r?.type === 'route')
-        return `Route from ${placeName(r.points?.[0])} to ${placeName(r.points?.[r.points.length - 1])}. Confirm?`;
+      if (r?.type === 'route') {
+        const from = r.points?.[0];
+        const to = r.points?.[r.points.length - 1];
+        if (from?.here || from?.target === 'your location')
+          return `Route to ${placeName(to)} from your location. Confirm?`;
+        return `Route from ${placeName(from)} to ${placeName(to)}. Confirm?`;
+      }
       return 'Mark the map. Confirm?';
     }
     case 'track_entity':

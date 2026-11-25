@@ -16,6 +16,7 @@
  */
 
 import { normalizeCasedUtterance, parseCommand } from './commandGrammar.js';
+import { hasCoordinates } from './currentLocation.js';
 import { decimate } from './routing/geo.js';
 
 const DEFAULT_LAYA_THRESHOLD = 0.6;
@@ -67,10 +68,11 @@ export function createCommandRouter({
    * touching the map. Returns {parsed, via, readBack?, heard?}.
    */
   async function plan(utterance, { agentStamp = 'operator', signal } = {}) {
-    const { parsed, via, notice, preSnap } = await parseWithLaya(
+    let { parsed, via, notice, preSnap } = await parseWithLaya(
       utterance,
       signal,
     );
+    parsed = await fillRouteOrigin(parsed, getLocation);
     if (!parsed.ok) return { parsed, via, notice };
     const heard = {};
     const lookup = async (slot) => {
@@ -95,7 +97,10 @@ export function createCommandRouter({
         : null;
     if (route) {
       const ends = [route.points[0], route.points[route.points.length - 1]];
-      const snapped = await Promise.all(ends.map((p) => lookup(p.target)));
+      const fromHere = Boolean(ends[0]?.here);
+      const snapped = await Promise.all(
+        ends.map((p) => (hasCoordinates(p) ? null : lookup(p.target))),
+      );
       snapped.forEach((hit, i) => {
         if (hit && hit.canonical !== ends[i].target) {
           heard[i ? 'to' : 'from'] = ends[i].target;
@@ -108,20 +113,8 @@ export function createCommandRouter({
         let planned = null;
         try {
           planned = await routePlanner.route({
-            from: snapped[0]
-              ? {
-                  lat: snapped[0].lat,
-                  lon: snapped[0].lon,
-                  name: snapped[0].canonical,
-                }
-              : ends[0].target,
-            to: snapped[1]
-              ? {
-                  lat: snapped[1].lat,
-                  lon: snapped[1].lon,
-                  name: snapped[1].canonical,
-                }
-              : ends[1].target,
+            from: endForPlanner(ends[0], snapped[0]),
+            to: endForPlanner(ends[1], snapped[1]),
             mode,
             agentStamp,
           });
@@ -139,6 +132,7 @@ export function createCommandRouter({
                 ...route,
                 points: pts,
                 label: `${ends[0].target} → ${ends[1].target}`,
+                ...(fromHere ? { here: true } : {}),
               },
             ],
           };
@@ -146,7 +140,9 @@ export function createCommandRouter({
             parsed,
             via,
             notice,
-            readBack: planned.say,
+            readBack: fromHere
+              ? phraseRouteFromHere(planned.say, ends[1].target)
+              : planned.say,
             ledger: planned.ledger,
             heard,
           };
@@ -230,7 +226,7 @@ export function createCommandRouter({
         point = null;
       }
     }
-    if (!point)
+    if (!hasCoordinates(point))
       return {
         status: 'unavailable',
         say: 'I need a location to say what is around you.',
@@ -362,13 +358,111 @@ export function createCommandRouter({
 function clarifyPrompt(parsed) {
   switch (parsed.need) {
     case 'origin':
-      return `Route to ${parsed.partial?.toTarget} from where?`;
+      return originClarifyPrompt(parsed);
     case 'origin_and_destination':
       return 'Route from where to where?';
     case 'layer':
       return `I don't have a layer called "${parsed.partial?.phrase}".`;
     default:
       return 'Say that a different way?';
+  }
+}
+
+async function fillRouteOrigin(parsed, getLocation) {
+  if (
+    !parsed ||
+    parsed.ok ||
+    parsed.kind !== 'clarify' ||
+    parsed.need !== 'origin' ||
+    !parsed.partial?.toTarget
+  )
+    return parsed;
+  let here = null;
+  if (typeof getLocation === 'function') {
+    try {
+      here = await getLocation();
+    } catch (error) {
+      here = { error: error?.error || 'unavailable' };
+    }
+  }
+  if (hasCoordinates(here)) {
+    const name = 'your location';
+    return {
+      ok: true,
+      kind: 'action',
+      rule: 'route_to',
+      action: 'annotate_map',
+      args: {
+        annotations: [
+          {
+            type: 'route',
+            points: [
+              {
+                target: name,
+                lat: Number(here.lat),
+                lon: Number(here.lon),
+                here: true,
+              },
+              { target: parsed.partial.toTarget },
+            ],
+            mode: parsed.partial.mode || 'driving',
+          },
+        ],
+      },
+    };
+  }
+  return {
+    ...parsed,
+    locationError:
+      here?.error ||
+      (typeof getLocation === 'function' ? 'unavailable' : 'unavailable'),
+  };
+}
+
+function endForPlanner(end, hit) {
+  if (hasCoordinates(end))
+    return {
+      lat: Number(end.lat),
+      lon: Number(end.lon),
+      name: end.target || 'your location',
+    };
+  if (hasCoordinates(hit))
+    return {
+      lat: Number(hit.lat),
+      lon: Number(hit.lon),
+      name: hit.canonical || end?.target,
+    };
+  return end?.target;
+}
+
+/** Reorder a planner sentence so the destination leads and the origin is "your location". */
+export function phraseRouteFromHere(say, dest) {
+  const name = dest || 'that destination';
+  if (!say) return `Route to ${name} from your location.`;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(
+    `^((?:Warning\\. )?)Route\\s+your location\\s+to\\s+${escaped}\\s*:?\\s*`,
+    'i',
+  );
+  if (re.test(say))
+    return say
+      .replace(re, `$1Route to ${name} from your location: `)
+      .replace(/\\s+/g, ' ')
+      .trim();
+  return `Route to ${name} from your location. ${say}`
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function originClarifyPrompt(parsed) {
+  const dest = parsed.partial?.toTarget || 'that destination';
+  switch (parsed.locationError) {
+    case 'denied':
+      return `I couldn't use your location because permission was denied. Route to ${dest} from where?`;
+    case 'timeout':
+      return `I couldn't get your location in time. Route to ${dest} from where?`;
+    default:
+      return `I couldn't get your location. Route to ${dest} from where?`;
   }
 }
 

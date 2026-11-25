@@ -29,8 +29,29 @@ export function cameraLonLat(application, cesium = globalThis.Cesium) {
   return { lat, lon };
 }
 
+/** 'denied' | 'timeout' | 'unavailable' from a GeolocationPositionError or similar. */
+export function classifyGeolocationError(error) {
+  const code = Number(error?.code);
+  const msg = String(error?.message || error || '').toLowerCase();
+  if (code === 1 || /denied|permission/.test(msg)) return 'denied';
+  if (code === 3 || /timeout/.test(msg)) return 'timeout';
+  return 'unavailable';
+}
+
+export function hasCoordinates(point) {
+  return (
+    point != null &&
+    Number.isFinite(Number(point.lat)) &&
+    Number.isFinite(Number(point.lon))
+  );
+}
+
 /**
- * @returns {Promise<null|{lat:number,lon:number,source:'gps'|'map'}>}
+ * @returns {Promise<
+ *   {lat:number,lon:number,source:'gps'|'map'}
+ *   | {error:'denied'|'timeout'|'unavailable'}
+ *   | null
+ * >}
  */
 export async function readCurrentLocation({
   geolocation = globalThis.navigator?.geolocation,
@@ -38,6 +59,7 @@ export async function readCurrentLocation({
   cesium = globalThis.Cesium,
   timeoutMs = 8000,
 } = {}) {
+  let gpsError = null;
   if (geolocation?.getCurrentPosition) {
     try {
       const pos = await new Promise((resolve, reject) => {
@@ -51,10 +73,14 @@ export async function readCurrentLocation({
       const lon = Number(pos?.coords?.longitude);
       if (Number.isFinite(lat) && Number.isFinite(lon))
         return { lat, lon, source: 'gps' };
-    } catch {
-      /* fall through to the map camera */
+      gpsError = 'unavailable';
+    } catch (error) {
+      gpsError = classifyGeolocationError(error);
     }
+  } else if (geolocation === undefined || geolocation === null) {
+    gpsError = 'unavailable';
   }
   const cam = cameraLonLat(application, cesium);
-  return cam ? { ...cam, source: 'map' } : null;
+  if (cam) return { ...cam, source: 'map' };
+  return gpsError ? { error: gpsError } : null;
 }
