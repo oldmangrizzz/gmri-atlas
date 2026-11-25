@@ -42,7 +42,7 @@ const DEFAULT_PENALTY_MINUTES = {
 const NEAR_ROUTE_KM = 0.15;
 const CORRIDOR_TOUCH_KM = 0.06;
 /** Only full closures inside this buffer of a seed candidate become excludes. */
-export const CLOSURE_BUFFER_KM = 1.5;
+export const CLOSURE_BUFFER_KM = 0.35;
 const CLOSURE_SAMPLE_POINTS = 8;
 const CLOSURE_POLYGON_WIDTH_KM = 0.02;
 /** Valhalla rejects exclude_polygons with more than 100 vertices total. */
@@ -450,7 +450,11 @@ export function createSystemStateRouter({
         !c.error &&
         c.shape &&
         allHardClosures.some((cl) => nearRoute(cl, c.shape, NEAR_ROUTE_KM));
-      const seedKept = candidates.filter((c) => !c.error && !ridesClosure(c));
+      // Keep a hard-avoid seed even if it grazes a closure, when refine
+      // cannot produce a replacement — a western path beats no_route.
+      const seedKept = candidates.filter(
+        (c) => !c.error && (!ridesClosure(c) || c.honorsHard),
+      );
       const refinePlans = [
         {
           label: 'unconstrained',
