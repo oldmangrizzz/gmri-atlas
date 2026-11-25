@@ -13,7 +13,9 @@ import {
   createChatCompletionsExplainer,
   createLayaIntentClassifier,
   isLayaUnreachable,
+  LAYA_AROUND_CRITERIA,
   LAYA_INTENT_CRITERIA,
+  pickLayaAnswers,
 } from './explainBackends.js';
 
 const act = (t) => {
@@ -194,8 +196,13 @@ test('backends speak local wire formats (no vendor default)', async () => {
   assert.equal(seen[1].questions.intent.type, 'choice');
   assert.equal(seen[0], 'http://127.0.0.1:8473/v1/systemone');
   assert.equal(
-    seen[1].questions.intent.criteria["what's around me"],
-    LAYA_INTENT_CRITERIA["what's around me"],
+    seen[1].questions.intent.criteria['around me'],
+    LAYA_INTENT_CRITERIA['around me'],
+  );
+  assert.equal(seen[1].questions.around.type, 'choice');
+  assert.equal(
+    seen[1].questions.around.criteria['area check'],
+    LAYA_AROUND_CRITERIA['area check'],
   );
   assert.ok(seen[1].questions.intent.criteria.explain);
   const down = createLayaIntentClassifier({
@@ -227,6 +234,45 @@ test('tolerates what local ASR actually heard (Parakeet spike, 2026-11-24)', () 
   assert.equal(act('show me Root Square').args.query, 'Root Square');
 });
 
+test('pickLayaAnswers prefers a confident around-me or area-check gate', () => {
+  assert.deepEqual(
+    pickLayaAnswers({
+      around: { choice: 'area check', confidence: 0.91 },
+      intent: { choice: 'none', confidence: 0.69 },
+    }),
+    { choice: 'around me', confidence: 0.91 },
+  );
+  assert.deepEqual(
+    pickLayaAnswers({
+      around: { choice: 'other', confidence: 0.77 },
+      intent: { choice: 'route', confidence: 1 },
+    }),
+    { choice: 'route', confidence: 1 },
+  );
+  assert.deepEqual(
+    pickLayaAnswers({
+      around: { choice: 'around me', confidence: 0.51 },
+      intent: { choice: 'none', confidence: 0.69 },
+    }),
+    { choice: 'none', confidence: 0.69 },
+  );
+  assert.deepEqual(
+    pickLayaAnswers({
+      around: { choice: 'around me', confidence: 0.63 },
+      intent: { choice: 'none', confidence: 0.99 },
+    }),
+    { choice: 'none', confidence: 0.99 },
+  );
+  // Bare "around me" still wins when the around-gate is the stronger pick.
+  assert.deepEqual(
+    pickLayaAnswers({
+      around: { choice: 'around me', confidence: 0.89 },
+      intent: { choice: 'none', confidence: 0.8 },
+    }),
+    { choice: 'around me', confidence: 0.89 },
+  );
+});
+
 test("what's around me is area awareness, not an explanation", () => {
   const here = parseCommand("Hey Atlas, what's around me");
   assert.equal(here.ok, true);
@@ -234,6 +280,9 @@ test("what's around me is area awareness, not an explanation", () => {
   assert.equal(here.action, 'area_awareness');
   assert.equal(here.args.here, true);
   assert.equal(parseCommand('around me').action, 'area_awareness');
+  assert.equal(parseCommand('anything near me').action, 'area_awareness');
+  assert.equal(parseCommand('area check').action, 'area_awareness');
+  assert.equal(parseCommand('area briefing').args.here, true);
   assert.equal(parseCommand("what's nearby").action, 'area_awareness');
   const place = parseCommand("what's around Fort Worth");
   assert.equal(place.rule, 'around_place');
@@ -313,6 +362,20 @@ test('Laya maps a confident around-me pick to area awareness', async () => {
   assert.equal(place.via, 'laya');
   assert.equal(place.parsed.rule, 'around_place');
   assert.equal(place.parsed.args.query, 'Fort Worth');
+  const hereRouter = createCommandRouter({
+    runAction: async () => ({ ok: true }),
+    laya: { choose: async () => ({ choice: 'around me', confidence: 0.9 }) },
+  });
+  for (const phrase of [
+    'area check',
+    'anything near me',
+    "what's going on around here",
+  ]) {
+    const hit = await hereRouter.plan(phrase);
+    assert.equal(hit.via, 'laya', phrase);
+    assert.equal(hit.parsed.action, 'area_awareness', phrase);
+    assert.equal(hit.parsed.args.here, true, phrase);
+  }
 });
 
 test('Laya explain picks go to the explanation path, not a command', async () => {

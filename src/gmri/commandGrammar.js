@@ -303,7 +303,9 @@ export function parseCommand(input) {
     /^(?:what(?:'s| is|s)?|whats|tell me(?: about)?|brief me(?: on)?)\s+(?:going on |happening )?(?:around|near)(?:\s+me|\s+here|\s+this area|\s+us)?$/.test(
       text,
     ) ||
-    /^(?:around me|near me|nearby|what(?:'s| is) nearby)$/.test(text)
+    /^(?:around me|near me|nearby|what(?:'s| is) nearby|anything (?:near me|nearby)|area check|area briefing|check the area)$/.test(
+      text,
+    )
   )
     return {
       ok: true,

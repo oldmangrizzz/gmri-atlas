@@ -72,9 +72,11 @@ export function createChatCompletionsExplainer({
 }
 
 /**
- * Criteria for the one System One `choice` question GEV asks Laya. Labels are
- * the command grammar's own verbs (plus "explain" and "none"); Laya never
+ * Criteria for the System One `intent` choice question GEV asks Laya. Labels
+ * are the command grammar's own verbs (plus "explain" and "none"); Laya never
  * invents an action — commandRouter maps a pick back through the grammar.
+ * The around-me label is short ("around me") so Laya does not treat the
+ * apostrophe in "what's around me" as a cue to pick none.
  */
 export const LAYA_INTENT_CRITERIA = Object.freeze({
   'show me': 'go to or look at a place',
@@ -85,17 +87,68 @@ export const LAYA_INTENT_CRITERIA = Object.freeze({
   'zoom out': 'move the camera away',
   track: 'follow an aircraft, ship or object',
   'clear the map': 'remove drawings and routes',
-  "what's around me":
-    'report nearby incidents, traffic, weather or places around the speaker or a named place',
+  'around me':
+    "a briefing of what is nearby. Examples: what's around me, what's going on around here, anything near me, area check, what's nearby, around me, what's around a place",
   'stop tracking': 'stop following a tracked object',
   'whole globe': 'reset the camera to the whole earth',
   'street view': 'open street-level imagery at a place',
   'nearest aircraft': 'select the closest plane or flight',
   'fly the route': 'play or follow the current route',
   explain:
-    'a why or what question that needs an explanation, not a map command',
-  none: 'not a map command',
+    'a why or how question about something already on the map, not what is nearby',
+  none: 'chit-chat or something that is not a map command and not an area briefing',
 });
+
+/**
+ * A second, smaller choice question asked in the same System One call. Short
+ * area-awareness labels (including "area check") score more reliably here
+ * than inside the full command list. commandRouter still maps the pick.
+ */
+export const LAYA_AROUND_CRITERIA = Object.freeze({
+  'around me':
+    "what's around me, what's going on around here, anything near me, what's nearby, around me, what's around a place, brief me on this area, near me",
+  'area check': 'area check, area briefing, check the area',
+  other:
+    'directions, show a place, layers, zoom, tracking, explain, greetings, or anything that is not an area briefing',
+});
+
+export const LAYA_AROUND_INSTRUCTIONS =
+  'Is this an area briefing (what is nearby or going on around the speaker or a place), or something else?';
+
+export const LAYA_AROUND_MIN_CONFIDENCE = 0.6;
+
+/**
+ * Prefer the around-me / area-check pick when it clears the confidence floor;
+ * otherwise use the full intent pick (including none).
+ */
+export function pickLayaAnswers(
+  answers = {},
+  { aroundMin = LAYA_AROUND_MIN_CONFIDENCE } = {},
+) {
+  const around = answers.around || {};
+  const intent = answers.intent || {};
+  const aroundChoice = String(around.choice || '');
+  const aroundP = Number(around.confidence ?? around.answer_confidence ?? 0);
+  const intentChoice = intent.choice ?? 'none';
+  const intentP = Number(intent.confidence ?? intent.answer_confidence ?? 0);
+  const isAround =
+    aroundChoice === 'around me' || aroundChoice === 'area check';
+  const aroundOk = isAround && Number.isFinite(aroundP) && aroundP >= aroundMin;
+  // A clearly more confident "none" (chit-chat) should not be overwritten
+  // by a weaker around-me gate, e.g. "how's it going".
+  const noneWins =
+    intentChoice === 'none' &&
+    Number.isFinite(intentP) &&
+    intentP >= aroundMin &&
+    intentP > aroundP;
+  if (aroundOk && !noneWins) {
+    return { choice: 'around me', confidence: aroundP };
+  }
+  return {
+    choice: intentChoice,
+    confidence: Number.isFinite(intentP) ? intentP : 0,
+  };
+}
 
 /** True when a Laya call failed to get a verdict (network, timeout, HTTP). */
 export function isLayaUnreachable(error) {
@@ -106,8 +159,9 @@ export function isLayaUnreachable(error) {
  * Laya System One client (POST /v1/systemone). The live sidecar on dottie-laya
  * (`dottie-laya.service` in CT115 / dottie-memory) serves GET /info,
  * GET /v1/models, POST /v1/systemone and POST /judge on 127.0.0.1:8473.
- * Asks one `choice` question over the grammar's own verbs. commandRouter maps
- * the pick to a GEV action; Laya does not invent arguments.
+ * Asks two `choice` questions in one call: a short area-awareness gate and
+ * the full command list. commandRouter maps the pick to a GEV action; Laya
+ * does not invent arguments.
  */
 export function createLayaIntentClassifier({
   baseUrl = 'http://127.0.0.1:8473',
@@ -116,6 +170,7 @@ export function createLayaIntentClassifier({
   timeoutMs = 8000,
 } = {}) {
   const criteria = LAYA_INTENT_CRITERIA;
+  const aroundCriteria = LAYA_AROUND_CRITERIA;
   return {
     async choose({ utterance, signal }) {
       const ctl = new AbortController();
@@ -132,6 +187,11 @@ export function createLayaIntentClassifier({
               model,
               state: { utterance, surface: "God's Eye View map command" },
               questions: {
+                around: {
+                  type: 'choice',
+                  instructions: LAYA_AROUND_INSTRUCTIONS,
+                  criteria: aroundCriteria,
+                },
                 intent: {
                   type: 'choice',
                   instructions: 'Which map command does the utterance express?',
@@ -147,12 +207,7 @@ export function createLayaIntentClassifier({
           throw err;
         }
         const body = await res.json();
-        const a = body?.answers?.intent ?? {};
-        const confidence = Number(a.confidence ?? a.answer_confidence ?? 0);
-        return {
-          choice: a.choice ?? 'none',
-          confidence: Number.isFinite(confidence) ? confidence : 0,
-        };
+        return pickLayaAnswers(body?.answers ?? {});
       } catch (error) {
         if (error && error.unreachable) throw error;
         const err = new Error(error?.message || 'laya unreachable');

@@ -527,14 +527,23 @@ function remainderAfterChoice(text, choice) {
 function mapLayaChoice(choice, text) {
   const rest = remainderAfterChoice(text, choice);
   switch (choice) {
+    case 'area check':
+    case 'around me':
     case "what's around me": {
+      const local = parseCommand(text);
+      if (local.action === 'area_awareness') return local;
       const around = String(text || '')
         .replace(
           /^(?:what(?:'s| is|s)?|whats|tell me(?: about)?|brief me(?: on)?)\s+(?:going on |happening )?(?:around|near)\s+/i,
           '',
         )
         .trim();
-      if (!around || /^(?:me|here|this area|us)$/i.test(around))
+      if (
+        !around ||
+        /^(?:me|here|this area|us|area check|area briefing|check the area|anything (?:near me|nearby))$/i.test(
+          around,
+        )
+      )
         return parseCommand("what's around me");
       return parseCommand(`what's around ${around}`);
     }
