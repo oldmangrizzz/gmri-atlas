@@ -9,8 +9,22 @@ import { distanceToLineKm, decodePolyline6, decimate } from './geo.js';
 import { activeRules, excludeLocationsFor } from './standingRules.js';
 import { inForce } from './closures.js';
 import { congestionPenalty } from './congestion.js';
+import { incidentPenaltyMinutes, nearRoute } from './tomtomTraffic.js';
+import {
+  crossCheck,
+  mapboxDelayReason,
+  matchCandidateToGeometry,
+} from './mapboxTraffic.js';
+import { applyRouteDecision, routeDecisionQuestions } from '../subq.js';
 
-const DEFAULT_PENALTY_MINUTES = { major: 15, minor: 5 }; // placeholder weights: Grizz to set
+// Used only when an incident has no delaySeconds (city feeds without a delay field).
+const DEFAULT_PENALTY_MINUTES = {
+  major: 15,
+  moderate: 10,
+  minor: 5,
+  unknown: 5,
+  indefinite: 15,
+};
 const NEAR_ROUTE_KM = 0.15;
 const CORRIDOR_TOUCH_KM = 0.06;
 
@@ -62,15 +76,24 @@ const COSTING = {
 };
 
 /**
- * createSystemStateRouter({valhallaUrl, rules, corridors, closures, fetchImpl, penalties})
+ * createSystemStateRouter({valhallaUrl, rules, corridors, closures, liveTraffic, fetchImpl, penalties})
  *  rules: validated standing rules; corridors: {ruleId: {points}};
  *  closures: async () => {items, feeds} (e.g. a cached fetchClosures).
+ *  liveTraffic: {incidents, flowAlong} from createTomTomLiveTraffic, or null.
+ *  mapboxTraffic: {directions} from createMapboxLiveTraffic, or null.
+ *  decider: SubQ Snap client (createSubQSnapDecider), or null.
+ *  Live TomTom flow, else live Mapbox driving-traffic delay, else the
+ *  historical TCI envelope is the congestion baseline. Mapbox also
+ *  cross-checks the chosen candidate's time.
  */
 export function createSystemStateRouter({
   valhallaUrl,
   rules = [],
   corridors = {},
   closures = async () => ({ items: [], feeds: [] }),
+  liveTraffic = null,
+  mapboxTraffic = null,
+  decider = null,
   congestion = null,
   fetchImpl = fetch,
   penalties = DEFAULT_PENALTY_MINUTES,
@@ -102,7 +125,17 @@ export function createSystemStateRouter({
     const hard = active.filter((r) => r.strength === 'hard');
     const soft = active.filter((r) => r.strength === 'soft');
     const state = await closures();
-    const live = (state.items || []).filter((c) => inForce(c, departAt));
+    const municipal = (state.items || []).filter((c) => inForce(c, departAt));
+    let liveItems = [];
+    let liveFeeds = [];
+    let liveIncidentStale = false;
+    if (liveTraffic?.incidents) {
+      const got = await liveTraffic.incidents({ from, to, departAt });
+      liveItems = (got.items || []).filter((c) => inForce(c, departAt));
+      liveFeeds = got.feeds || [];
+      liveIncidentStale = Boolean(got.stale);
+    }
+    const live = [...municipal, ...liveItems];
     const located = live.filter((c) => !c.needsGeocode);
     const base = {
       locations: [
@@ -149,30 +182,87 @@ export function createSystemStateRouter({
           });
         }
       for (const c of located)
-        if (
-          c.kind === 'incident' &&
-          distanceToLineKm(c, s.shape) <= NEAR_ROUTE_KM
-        ) {
-          const m = penalties[c.severity] ?? penalties.minor;
+        if (c.kind === 'incident' && nearRoute(c, s.shape, NEAR_ROUTE_KM)) {
+          const m = incidentPenaltyMinutes(c, penalties);
           penalty += m;
           reasons.push({ incident: c.id, minutes: m, text: c.text });
         }
-      const cong = congestionPenalty(s.shape, clock, congestion);
-      penalty += cong.minutes;
-      reasons.push(...cong.reasons);
+      let cong = { minutes: 0, reasons: [] };
+      let usedLiveFlow = false;
+      if (liveTraffic?.flowAlong) {
+        const flow = await liveTraffic.flowAlong(s.shape);
+        if (flow?.feeds?.length) liveFeeds.push(...flow.feeds);
+        if (flow?.ok) {
+          usedLiveFlow = true;
+          penalty += flow.minutes;
+          reasons.push(...(flow.reasons || []));
+          cong = { minutes: flow.minutes, reasons: flow.reasons || [] };
+        }
+      }
+      if (!usedLiveFlow) {
+        cong = congestionPenalty(s.shape, clock, congestion);
+        penalty += cong.minutes;
+        reasons.push(...cong.reasons);
+      }
       candidates.push({
         label: p.label,
         honorsHard: p.honorsHard,
         ...s,
         penaltyMinutes: penalty,
         congestionMinutes: cong.minutes,
+        liveFlow: usedLiveFlow,
         costMinutes: s.minutes + penalty,
         reasons,
       });
     }
     const eligible = candidates.filter((c) => !c.error && c.honorsHard);
     eligible.sort((a, b) => a.costMinutes - b.costMinutes);
-    const chosen = eligible[0] || null;
+    let chosen = eligible[0] || null;
+    let mapbox = null;
+    let mapboxCheck = null;
+    if (mapboxTraffic?.directions) {
+      mapbox = await mapboxTraffic.directions({ from, to, mode });
+      if (mapbox?.feeds?.length) liveFeeds.push(...mapbox.feeds);
+      if (mapbox?.ok) {
+        mapboxCheck = chosen ? crossCheck(mapbox, chosen) : null;
+        const anyTomTom = candidates.some((c) => c.liveFlow);
+        if (!anyTomTom && mapbox.delayMinutes > 0) {
+          const target =
+            matchCandidateToGeometry(eligible, mapbox.geometry) || chosen;
+          if (target) {
+            const reason = mapboxDelayReason(mapbox);
+            target.penaltyMinutes += mapbox.delayMinutes;
+            target.congestionMinutes += mapbox.delayMinutes;
+            target.liveMapbox = true;
+            target.costMinutes = target.minutes + target.penaltyMinutes;
+            if (reason) target.reasons.push(reason);
+            eligible.sort((a, b) => a.costMinutes - b.costMinutes);
+            chosen = eligible[0] || target;
+          }
+        }
+        if (chosen) mapboxCheck = crossCheck(mapbox, chosen);
+      }
+    }
+    let warn = false;
+    let subqDecision = null;
+    if (decider?.decide && eligible.length) {
+      const q = routeDecisionQuestions(eligible, { from, to, mode, clock });
+      const raw = await decider.decide({
+        state: q.state,
+        questions: q.questions,
+      });
+      const applied = applyRouteDecision(eligible, raw);
+      subqDecision = applied.decision;
+      if (applied.chosen) chosen = applied.chosen;
+      warn = Boolean(applied.warn);
+    }
+    const liveKind = candidates.some((c) => c.liveFlow)
+      ? 'tomtom'
+      : candidates.some((c) => c.liveMapbox) || chosen?.liveMapbox
+        ? 'mapbox'
+        : congestion
+          ? 'historical'
+          : 'none';
     const ledger = {
       at: new Date().toISOString(),
       agentStamp,
@@ -186,23 +276,66 @@ export function createSystemStateRouter({
         reason: r.reason,
       })),
       closures: {
-        feeds: state.feeds || [],
+        feeds: [...(state.feeds || []), ...liveFeeds],
         inForce: live.length,
         located: located.length,
         unlocated: live.length - located.length,
         excludedPoints: closureEx.length,
       },
-      timeModel: congestion
-        ? 'Valhalla free-flow times plus corridor TCI scaled by a published hour/day envelope (no speed tiles)'
-        : 'Valhalla date_time; no historical speed tiles loaded (free-flow times)',
+      timeModel:
+        liveKind === 'tomtom'
+          ? 'Valhalla free-flow times plus live TomTom Traffic Flow speeds'
+          : liveKind === 'mapbox'
+            ? 'Valhalla free-flow times plus live Mapbox driving-traffic duration'
+            : liveKind === 'historical'
+              ? 'Valhalla free-flow times plus corridor TCI scaled by a published hour/day envelope (live flow unavailable)'
+              : 'Valhalla date_time; no live or historical traffic loaded (free-flow times)',
+      mapbox: mapbox?.ok
+        ? {
+            durationMinutes: mapbox.durationMinutes,
+            typicalMinutes: mapbox.typicalMinutes,
+            delayMinutes: mapbox.delayMinutes,
+            delaySource: mapbox.delaySource,
+            congestion: mapbox.congestion,
+            alternatives: mapbox.alternatives,
+            stale: Boolean(mapbox.stale),
+          }
+        : mapbox
+          ? { ok: false, error: mapbox.feeds?.[0]?.error || 'unavailable' }
+          : null,
+      crossCheck: mapboxCheck,
+      subq: subqDecision,
       candidates: candidates.map(({ shape, maneuvers, ...rest }) => rest),
       chosen: chosen?.label || null,
       reasonCodes: [
-        ...(state.feeds || [])
-          .filter((f) => !f.ok)
-          .map((f) => `FEED_UNAVAILABLE:${f.id}`),
-        ...(live.length - located.length ? ['CLOSURES_NOT_GEOCODED'] : []),
-        congestion ? 'CONGESTION_TCI_ENVELOPE' : 'NO_HISTORICAL_TRAFFIC',
+        ...new Set([
+          ...(state.feeds || [])
+            .filter((f) => !f.ok)
+            .map((f) => `FEED_UNAVAILABLE:${f.id}`),
+          ...liveFeeds
+            .filter((f) => !f.ok)
+            .map((f) => `FEED_UNAVAILABLE:${f.id}`),
+          ...(liveIncidentStale ? ['TOMTOM_INCIDENTS_STALE'] : []),
+          ...(live.length - located.length ? ['CLOSURES_NOT_GEOCODED'] : []),
+          liveKind === 'tomtom'
+            ? 'LIVE_TOMTOM_FLOW'
+            : liveKind === 'mapbox'
+              ? 'LIVE_MAPBOX_TRAFFIC'
+              : liveKind === 'historical'
+                ? 'CONGESTION_TCI_ENVELOPE'
+                : 'NO_HISTORICAL_TRAFFIC',
+          ...(liveItems.length ? ['LIVE_TOMTOM_INCIDENTS'] : []),
+          ...(mapboxCheck && mapboxCheck.ok && !mapboxCheck.agree
+            ? ['MAPBOX_CROSSCHECK_DIVERGED']
+            : mapboxCheck?.ok
+              ? ['MAPBOX_CROSSCHECK']
+              : []),
+          ...(subqDecision?.ok
+            ? ['SUBQ_SNAP_DECISION']
+            : subqDecision?.fallback
+              ? ['SUBQ_FALLBACK']
+              : []),
+        ]),
       ],
     };
     if (!chosen) {
@@ -229,6 +362,7 @@ export function createSystemStateRouter({
         ? Math.round(chosen.minutes - fastest.minutes)
         : 0;
     const say =
+      (warn ? 'Warning. ' : '') +
       `Route ${from.name || ''} to ${to.name || ''}: ${Math.round(chosen.km)} kilometers, about ${Math.round(chosen.minutes)} minutes` +
       (chosen.via.length ? ` via ${chosen.via.slice(0, 3).join(', ')}` : '') +
       '.' +

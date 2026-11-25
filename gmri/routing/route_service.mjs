@@ -5,7 +5,9 @@
 //   POST /route {from, to, mode?, at?, agentStamp?}
 //        from/to: place name (DFW gazetteer) or {lat, lon, name}
 // Env: GEV_VALHALLA_URL (default http://127.0.0.1:8813), GEV_ROUTE_PORT (8814),
-//      GEV_ROUTE_BIND (127.0.0.1), DRIVETEXAS_KEY (optional), GEV_ROUTE_LEDGER (JSONL path, optional).
+//      GEV_ROUTE_BIND (127.0.0.1), TOMTOM_API_KEY (optional live incidents/flow),
+//      TOMTOM_DAILY_TILE_BUDGET (same cap as the map-tile proxy, default 6000),
+//      GEV_ROUTE_LEDGER (JSONL path, optional).
 import { createServer } from 'node:http';
 import { appendFileSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -13,6 +15,10 @@ import { fileURLToPath } from 'node:url';
 import { validateRules } from '../../src/gmri/routing/standingRules.js';
 import { fetchClosures, FEEDS } from '../../src/gmri/routing/closures.js';
 import { createSystemStateRouter } from '../../src/gmri/routing/systemStateRouter.js';
+import { createTomTomLiveTraffic } from '../../src/gmri/routing/tomtomTraffic.js';
+import { createFileBudgetStore } from './tomtomBudgetStore.mjs';
+import { createMapboxLiveTraffic } from '../../src/gmri/routing/mapboxTraffic.js';
+import { createSubQSnapDecider } from '../../src/gmri/subq.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const rules = validateRules(
@@ -50,9 +56,7 @@ function resolvePlace(p) {
 let cache = { at: 0, value: null };
 async function closures() {
   if (Date.now() - cache.at < 5 * 60e3 && cache.value) return cache.value;
-  const value = await fetchClosures({
-    keys: { 'drivetexas-conditions': process.env.DRIVETEXAS_KEY },
-  });
+  const value = await fetchClosures();
   cache = { at: Date.now(), value };
   return value;
 }
@@ -66,11 +70,27 @@ try {
   congestion = null;
 }
 
+const liveTraffic = process.env.TOMTOM_API_KEY
+  ? createTomTomLiveTraffic({
+      apiKey: process.env.TOMTOM_API_KEY,
+      budgetStore: createFileBudgetStore(),
+    })
+  : null;
+const mapboxTraffic = process.env.MAPBOX_PUBLIC_TOKEN
+  ? createMapboxLiveTraffic({ token: process.env.MAPBOX_PUBLIC_TOKEN })
+  : null;
+const decider = process.env.SUBQ_API_KEY
+  ? createSubQSnapDecider({ apiKey: process.env.SUBQ_API_KEY })
+  : null;
+
 const router = createSystemStateRouter({
   valhallaUrl: process.env.GEV_VALHALLA_URL || 'http://127.0.0.1:8813',
   rules,
   corridors,
   closures,
+  liveTraffic,
+  mapboxTraffic,
+  decider,
   congestion,
 });
 
@@ -87,13 +107,21 @@ function send(res, code, obj) {
 createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   if (req.method === 'OPTIONS') return send(res, 204, {});
-  if (req.method === 'GET' && url.pathname === '/health')
+  if (req.method === 'GET' && url.pathname === '/health') {
+    const tomtom = liveTraffic ? await liveTraffic.status() : { hasKey: false };
+    const mapbox = mapboxTraffic
+      ? await mapboxTraffic.status()
+      : { hasToken: false };
     return send(res, 200, {
       ok: true,
       service: 'gev-route',
       rules: rules.map((r) => r.id),
       corridors: Object.keys(corridors),
+      tomtom,
+      mapbox,
+      subq: { hasKey: Boolean(process.env.SUBQ_API_KEY) },
     });
+  }
   if (req.method === 'GET' && url.pathname === '/feeds') {
     const c = await closures();
     return send(res, 200, {

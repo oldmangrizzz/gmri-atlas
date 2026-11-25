@@ -6,8 +6,19 @@
  * wire format, which llama.cpp `llama-server`, Ollama (/v1), vLLM, LM Studio
  * and others serve locally. It is a wire format, not a vendor: point it at a
  * local endpoint (e.g. http://127.0.0.1:8488/v1 for the Dottie lfm3 tier).
+ *
+ * SubQ Savant (`createSubQSavantExplainer`) is optional and OpenAI-compatible
+ * at https://api.subq.ai/v1, model subq-savant-1.4. In the browser, point it
+ * at the same-origin `/api/gmri/subq` proxy so the key never leaves the server.
+ * Omit temperature (Savant is fixed at 1). 402/403 fall back silently.
  * @module gmri/explainBackends
  */
+
+import {
+  isSubqFallbackStatus,
+  SUBQ_API_BASE,
+  SUBQ_SAVANT_MODEL,
+} from './subq.js';
 
 const SYSTEM =
   "You explain what God's Eye View is showing. Use only the provided context. " +
@@ -114,6 +125,63 @@ export function createLayaIntentClassifier({
           choice: a.choice ?? 'none',
           confidence: Number(a.confidence ?? 0),
         };
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
+
+/**
+ * SubQ Savant explanation backend (OpenAI-compatible Chat Completions).
+ * Pass apiKey only in Node. In the browser, use baseUrl `/api/gmri/subq`
+ * and omit the key — the proxy attaches SUBQ_API_KEY.
+ */
+export function createSubQSavantExplainer({
+  baseUrl = SUBQ_API_BASE,
+  apiKey = '',
+  model = SUBQ_SAVANT_MODEL,
+  fetchImpl = globalThis.fetch,
+  maxTokens = 220,
+  timeoutMs = 20000,
+} = {}) {
+  const url = `${String(baseUrl).replace(/\/$/, '')}/chat/completions`;
+  const key = typeof apiKey === 'string' ? apiKey.trim() : '';
+  return {
+    id: `subq-savant:${model}`,
+    async explain({ question, context = {}, signal }) {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), timeoutMs);
+      signal?.addEventListener('abort', () => ctl.abort(), { once: true });
+      try {
+        const headers = { 'content-type': 'application/json' };
+        if (key) headers.authorization = `Bearer ${key}`;
+        const res = await fetchImpl(url, {
+          method: 'POST',
+          signal: ctl.signal,
+          headers,
+          body: JSON.stringify({
+            model,
+            max_tokens: maxTokens,
+            store: false,
+            messages: [
+              { role: 'system', content: SYSTEM },
+              {
+                role: 'user',
+                content: `Context:\n${JSON.stringify(context).slice(0, 6000)}\n\nQuestion: ${question}`,
+              },
+            ],
+          }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (isSubqFallbackStatus(res.status, body)) {
+          const err = new Error('subq fallback');
+          err.fallback = true;
+          err.status = res.status;
+          throw err;
+        }
+        if (!res.ok) throw new Error(`explainer HTTP ${res.status}`);
+        return String(body?.choices?.[0]?.message?.content ?? '').trim();
       } finally {
         clearTimeout(timer);
       }

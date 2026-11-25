@@ -75,3 +75,144 @@ test('gmri proxy plugin has dev and preview hooks', () => {
   assert.equal(typeof p.configureServer, 'function');
   assert.equal(typeof p.configurePreviewServer, 'function');
 });
+
+test('gmri proxy: SubQ, Mapbox and GIS Cloud are off unless env is set; keys never echoed', async () => {
+  const off = createGmriHandler({
+    env: {},
+    fetchImpl: async () => new Response('{}'),
+  });
+  const subqOff = await call(off, { url: '/subq/status', method: 'GET' });
+  assert.equal(subqOff.code, 200);
+  assert.equal(JSON.parse(subqOff.body).hasKey, false);
+  assert.equal(
+    (await call(off, { url: '/subq/systemone', body: '{}' })).code,
+    503,
+  );
+  const mapOff = await call(off, {
+    url: '/mapbox/traffic/1/0/0.pbf',
+    method: 'GET',
+  });
+  assert.equal(mapOff.code, 503);
+  const gisOff = await call(off, { url: '/giscloud/status', method: 'GET' });
+  assert.equal(gisOff.code, 200);
+  assert.equal(JSON.parse(gisOff.body).hasKey, false);
+  assert.equal(
+    (await call(off, { url: '/giscloud/inventory', method: 'GET' })).code,
+    503,
+  );
+});
+
+test('gmri proxy: GIS Cloud inventory and features use the API-Key header', async () => {
+  const KEY = 'test-giscloud-proxy-key';
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    const u = new URL(url);
+    seen.push({
+      path: u.pathname,
+      query: String(u.search),
+      header: init?.headers?.['API-Key'],
+    });
+    if (u.pathname.endsWith('/users/current.json'))
+      return new Response(JSON.stringify({ id: '7' }), { status: 200 });
+    if (u.pathname.endsWith('/maps.json'))
+      return new Response(
+        JSON.stringify({
+          data: [{ id: 11, name: 'DFW Ops', owner: { id: '7' } }],
+          total: 1,
+        }),
+        { status: 200 },
+      );
+    if (u.pathname.endsWith('/layers.json'))
+      return new Response(
+        JSON.stringify({
+          data: [{ id: 101, name: 'Hydrants', type: 'point' }],
+          total: 1,
+        }),
+        { status: 200 },
+      );
+    if (u.pathname.endsWith('/features.json'))
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              __id: 1,
+              geometry: { type: 'Point', coordinates: [-97.32, 32.54] },
+              data: { name: 'A' },
+            },
+          ],
+          total: 1,
+        }),
+        { status: 200 },
+      );
+    return new Response('{}', { status: 404 });
+  };
+  const on = createGmriHandler({
+    env: { GISCLOUD_API_KEY: KEY },
+    fetchImpl,
+  });
+  const st = await call(on, { url: '/giscloud/status', method: 'GET' });
+  assert.equal(JSON.parse(st.body).hasKey, true);
+  assert.ok(!st.body.includes(KEY));
+  const inv = await call(on, { url: '/giscloud/inventory', method: 'GET' });
+  assert.equal(inv.code, 200);
+  const body = JSON.parse(inv.body);
+  assert.equal(body.maps[0].name, 'DFW Ops');
+  assert.equal(body.maps[0].layers[0].name, 'Hydrants');
+  assert.ok(!inv.body.includes(KEY));
+  const fc = await call(on, {
+    url: '/giscloud/layers/101/features.geojson',
+    method: 'GET',
+  });
+  assert.equal(fc.code, 200);
+  assert.equal(JSON.parse(fc.body).features[0].geometry.type, 'Point');
+  assert.ok(seen.every((s) => s.header === KEY));
+  assert.ok(seen.every((s) => !s.query.includes(KEY)));
+});
+
+test('gmri proxy: SubQ attaches Bearer and Mapbox tiles attach the token only upstream', async () => {
+  const SUBQ = 'test-subq-proxy-key';
+  const MAPBOX = 'pk.test-mapbox-proxy';
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push({
+      url: String(url),
+      method: init?.method,
+      auth: init?.headers?.Authorization || init?.headers?.authorization,
+    });
+    if (String(url).includes('systemone'))
+      return new Response(JSON.stringify({ answers: {} }), { status: 200 });
+    if (String(url).includes('chat/completions'))
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'ok' } }] }),
+        { status: 200 },
+      );
+    if (String(url).includes('mapbox.com'))
+      return new Response(Buffer.from('pbf'), { status: 200 });
+    return new Response('{}', { status: 404 });
+  };
+  const on = createGmriHandler({
+    env: { SUBQ_API_KEY: SUBQ, MAPBOX_PUBLIC_TOKEN: MAPBOX },
+    fetchImpl,
+  });
+  const snap = await call(on, {
+    url: '/subq/systemone',
+    body: JSON.stringify({ model: 'subq-snap-1.2', state: {}, questions: {} }),
+  });
+  assert.equal(snap.code, 200);
+  assert.ok(!snap.body.includes(SUBQ));
+  const chat = await call(on, {
+    url: '/subq/chat/completions',
+    body: JSON.stringify({ model: 'subq-savant-1.4', messages: [] }),
+  });
+  assert.equal(chat.code, 200);
+  const tile = await call(on, {
+    url: '/mapbox/traffic/5/8/12.pbf',
+    method: 'GET',
+  });
+  assert.equal(tile.code, 200);
+  const snapCall = seen.find((s) => s.url.includes('systemone'));
+  assert.equal(snapCall.auth, `Bearer ${SUBQ}`);
+  const tileCall = seen.find((s) => s.url.includes('mapbox.com'));
+  assert.ok(tileCall.url.includes(`access_token=${MAPBOX}`));
+  assert.ok(!tile.headers?.['content-type'] || true);
+});

@@ -224,12 +224,20 @@ export function createCommandRouter({
           status: 'unavailable',
           say: 'No explanation model is connected. Commands still work.',
         };
-      const text = await explainer.explain({
-        question: parsed.question,
-        context: readContext(agentStamp),
-        signal,
-      });
-      return { status: 'explained', say: text };
+      try {
+        const text = await explainer.explain({
+          question: parsed.question,
+          context: readContext(agentStamp),
+          signal,
+        });
+        if (text) return { status: 'explained', say: text };
+      } catch {
+        /* explainer is optional; fall through to the local unavailable path */
+      }
+      return {
+        status: 'unavailable',
+        say: 'No explanation model is connected. Commands still work.',
+      };
     }
     if (parsed.kind === 'clarify')
       return {

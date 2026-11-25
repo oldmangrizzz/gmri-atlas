@@ -88,6 +88,7 @@ export function createAtlasShell({
   now = () => Date.now(),
   voice = null,
   speak = null,
+  giscloud = null,
 } = {}) {
   const root = el(doc, 'div', {
     id: 'gmri-atlas',
@@ -181,6 +182,70 @@ export function createAtlasShell({
       renderHazards();
     });
     layers.body.append(btn);
+  }
+
+  if (giscloud) {
+    // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+    const gisTitle = el(doc, 'p', { class: 'gmri-muted' }, 'GIS Cloud');
+    const gisList = el(doc, 'div', {
+      class: 'gmri-giscloud',
+      'data-giscloud': '',
+    });
+    layers.body.append(gisTitle, gisList);
+    // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+    gisList.append(el(doc, 'p', { class: 'gmri-muted' }, 'Checking…'));
+    void (async () => {
+      try {
+        const st = await giscloud.status();
+        if (!st?.hasKey) {
+          gisList.replaceChildren();
+          return;
+        }
+        const inv = await giscloud.inventory();
+        const maps = inv?.maps || [];
+        gisList.replaceChildren();
+        if (!maps.length) {
+          gisList.append(
+            // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+            el(doc, 'p', { class: 'gmri-muted' }, 'No maps on this account.'),
+          );
+          return;
+        }
+        for (const map of maps) {
+          gisList.append(
+            el(doc, 'p', { class: 'gmri-giscloud-map' }, map.name),
+          );
+          for (const layer of map.layers || []) {
+            if (!layer.feature) continue;
+            const btn = el(
+              doc,
+              'button',
+              {
+                type: 'button',
+                class: 'gmri-preset',
+                'data-giscloud-layer': String(layer.id),
+                'aria-pressed': 'false',
+                title: `${map.name} / ${layer.name}`,
+              },
+              layer.name,
+            );
+            btn.addEventListener('click', async () => {
+              const on = btn.getAttribute('aria-pressed') !== 'true';
+              try {
+                if (on) await giscloud.loadLayer(layer.id, layer.name);
+                else await giscloud.unloadLayer(layer.id);
+                btn.setAttribute('aria-pressed', String(on));
+              } catch {
+                btn.setAttribute('aria-pressed', 'false');
+              }
+            });
+            gisList.append(btn);
+          }
+        }
+      } catch {
+        gisList.replaceChildren();
+      }
+    })();
   }
 
   // --- right: hazards on route -------------------------------------------------

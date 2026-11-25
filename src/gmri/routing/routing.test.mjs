@@ -222,8 +222,9 @@ test('closure normalizers keep unlocated items and flag them', () => {
   assert.equal(wz[0].line.length, 2);
 });
 
-test('feeds list records verification and key needs; keyed feed is skipped without a key', async () => {
+test('feeds list records verification; no DriveTexas feed is called', async () => {
   assert.ok(FEEDS.every((f) => f.verified && /^https:\/\//.test(f.url)));
+  assert.ok(!FEEDS.some((f) => f.id.includes('drivetexas')));
   const calls = [];
   const fetchImpl = async (url) => {
     calls.push(url);
@@ -234,11 +235,11 @@ test('feeds list records verification and key needs; keyed feed is skipped witho
     return new Response('{"features":[]}', { status: 200 });
   };
   const out = await fetchClosures({ fetchImpl });
+  assert.ok(!calls.some((u) => /drivetexas/i.test(u)));
   assert.equal(
-    out.feeds.find((f) => f.id === 'drivetexas-conditions').error,
-    'no key configured',
+    out.feeds.find((f) => f.id === 'drivetexas-conditions'),
+    undefined,
   );
-  assert.ok(!calls.some((u) => u.includes('drivetexas')));
   assert.ok(out.feeds.filter((f) => f.ok).length >= 3);
 });
 
@@ -413,13 +414,17 @@ test('soft rules and incidents on the route add penalty minutes and can flip the
 });
 
 test('hour envelope is 1.0 in published weekday peaks and lower at night and weekend', async () => {
-  const { hourFactor, congestionPenalty, HOUR_FACTOR } = await import(
-    './congestion.js'
-  );
+  const { hourFactor, congestionPenalty, HOUR_FACTOR } =
+    await import('./congestion.js');
   assert.equal(hourFactor({ day: 'Wednesday', hour: 17 }), 1);
+  assert.equal(hourFactor({ day: 'wed', minutes: 17 * 60, hhmm: '17:00' }), 1);
   assert.equal(hourFactor({ day: 'Monday', hour: 7 }), 1);
   assert.ok(hourFactor({ day: 'Wednesday', hour: 2 }) < 0.2);
   assert.ok(hourFactor({ day: 'Saturday', hour: 17 }) < 0.5);
+  assert.ok(hourFactor({ day: 'sat', minutes: 17 * 60 }) < 0.5);
+  // localClock returns {day:'wed', minutes}, not {day:'Wednesday', hour}.
+  assert.equal(hourFactor({ day: 'wed', minutes: 17 * 60, hhmm: '17:00' }), 1);
+  assert.ok(hourFactor({ day: 'sat', minutes: 17 * 60, hhmm: '17:00' }) < 0.5);
   assert.equal(HOUR_FACTOR.weekday.length, 24);
   const model = {
     corridors: [

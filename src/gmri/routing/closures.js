@@ -32,14 +32,6 @@ export const FEEDS = Object.freeze([
       '2026-11-24: 200, HTML tables: project/from/to/start/end/type (Full, One Lane, ...)',
   },
   {
-    id: 'drivetexas-conditions',
-    name: 'TxDOT DriveTexas conditions + WZDx (state roads)',
-    url: 'https://api.drivetexas.org/api/conditions.wzdx.geojson?key={DRIVETEXAS_KEY}',
-    key: true,
-    verified:
-      '2026-11-24: 401 without key. Key by request (api.drivetexas.org/request-key), intended for emergency-management use',
-  },
-  {
     id: 'nws-alerts',
     name: 'National Weather Service active alerts (api.weather.gov)',
     url: 'https://api.weather.gov/alerts/active?area=TX',
@@ -128,7 +120,7 @@ export function normalizeCfwClosuresHtml(html) {
   return out;
 }
 
-/** WZDx 4.x road events (DriveTexas publishes WZDx 4.2). Untested against the live feed (key-gated). */
+/** WZDx 4.x road events. Kept as a parser only; the DriveTexas feed was dropped. */
 export function normalizeWzdx(geojson) {
   return (geojson?.features || []).map((f) => {
     const p = f.properties || {};
@@ -144,7 +136,7 @@ export function normalizeWzdx(geojson) {
     const full = p.vehicle_impact === 'all-lanes-closed';
     return {
       id: `wzdx-${f.id ?? core.data_source_id}`,
-      source: 'drivetexas-conditions',
+      source: 'wzdx',
       kind: 'closure',
       line: coords.map(([lon, lat]) => ({ lat, lon })),
       text: `${(core.road_names || []).join('/')} · ${core.description || p.vehicle_impact || ''}`,
@@ -172,9 +164,9 @@ export function inForce(item, at = new Date()) {
 }
 
 /**
- * Fetch every keyless feed (plus keyed ones when a key is given). Returns
+ * Fetch every configured keyless feed. Returns
  * {items, feeds:[{id, ok, count, error, fetchedAt}]}. One bad feed never
- * blocks the others.
+ * blocks the others. Live TomTom incidents are fetched separately.
  */
 export async function fetchClosures({
   fetchImpl = fetch,
@@ -182,31 +174,18 @@ export async function fetchClosures({
   timeoutMs = 8000,
   userAgent = 'gev-gmri (local)',
 } = {}) {
+  void keys;
   const normalizers = {
     'cfw-traffic-accidents': [(r) => r.json(), normalizeCfwAccidents],
     'dallas-police-active-calls': [(r) => r.json(), normalizeDallasCalls],
     'cfw-road-closures': [(r) => r.text(), normalizeCfwClosuresHtml],
-    'drivetexas-conditions': [(r) => r.json(), normalizeWzdx],
   };
   const feeds = [];
   const items = [];
   await Promise.all(
     FEEDS.filter((f) => normalizers[f.id]).map(async (f) => {
       const fetchedAt = new Date().toISOString();
-      if (f.key && !keys[f.id]) {
-        feeds.push({
-          id: f.id,
-          ok: false,
-          count: 0,
-          error: 'no key configured',
-          fetchedAt,
-        });
-        return;
-      }
-      const url = f.url.replace(
-        '{DRIVETEXAS_KEY}',
-        encodeURIComponent(keys[f.id] || ''),
-      );
+      const url = f.url;
       try {
         const res = await fetchImpl(url, {
           headers: { 'User-Agent': userAgent },

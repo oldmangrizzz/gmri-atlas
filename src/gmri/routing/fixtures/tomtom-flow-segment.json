@@ -1,0 +1,18 @@
+{
+  "_comment": "Documented TomTom Flow Segment Data shape (absolute, KMPH). Not a live capture. No API key.",
+  "flowSegmentData": {
+    "frc": "FRC0",
+    "currentSpeed": 42,
+    "freeFlowSpeed": 88,
+    "currentTravelTime": 200,
+    "freeFlowTravelTime": 95,
+    "confidence": 0.94,
+    "roadClosure": false,
+    "coordinates": {
+      "coordinate": [
+        { "latitude": 32.75, "longitude": -97.32 },
+        { "latitude": 32.76, "longitude": -97.32 }
+      ]
+    }
+  }
+}

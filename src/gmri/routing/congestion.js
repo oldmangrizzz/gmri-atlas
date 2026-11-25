@@ -28,12 +28,15 @@ export const HOUR_FACTOR = {
   ],
 };
 
+const WEEKEND = new Set(['sat', 'saturday', 'sun', 'sunday']);
+
 export function hourFactor(clock) {
-  const table =
-    clock.day === 'Saturday' || clock.day === 'Sunday'
-      ? HOUR_FACTOR.weekend
-      : HOUR_FACTOR.weekday;
-  return table[clock.hour] ?? 0.1;
+  const day = String(clock?.day || '').toLowerCase();
+  const table = WEEKEND.has(day) ? HOUR_FACTOR.weekend : HOUR_FACTOR.weekday;
+  const hour = Number.isInteger(clock?.hour)
+    ? clock.hour
+    : Math.floor(Number(clock?.minutes) / 60);
+  return table[hour] ?? 0.1;
 }
 
 function touches(shape, corridor) {

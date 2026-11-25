@@ -41,13 +41,20 @@ async function mountAtlasShell(
   { doc = globalThis.document } = {},
 ) {
   const f = current();
-  const [{ createAtlasShell }, { createCommandRouter }, voiceKit] =
-    await Promise.all([
-      import('./atlasShell.js'),
-      import('./commandRouter.js'),
-      import('./voice/bootVoice.js'),
-      import('./atlas.css'),
-    ]);
+  const [
+    { createAtlasShell },
+    { createCommandRouter },
+    { createSubQSavantExplainer },
+    { createGisCloudAtlas },
+    voiceKit,
+  ] = await Promise.all([
+    import('./atlasShell.js'),
+    import('./commandRouter.js'),
+    import('./explainBackends.js'),
+    import('./giscloudAtlas.js'),
+    import('./voice/bootVoice.js'),
+    import('./atlas.css'),
+  ]);
   const voiceSetup = voiceKit.setupVoice({ doc });
   const voiceCommands = application.getComponents?.().tools?.voiceCommands;
   if (typeof voiceCommands?.runner !== 'function') {
@@ -63,6 +70,9 @@ async function mountAtlasShell(
     laya: voiceSetup.laya,
     snapPlace: voiceSetup.snapPlace,
     routePlanner: voiceSetup.routePlanner,
+    explainer: createSubQSavantExplainer({
+      baseUrl: '/api/gmri/subq',
+    }),
     audit: (r) => {
       receipts.push(r);
       if (receipts.length > 50) receipts.shift();
@@ -81,6 +91,7 @@ async function mountAtlasShell(
     voice: (voiceCtl = voiceSetup.voiceControl(router, (event) =>
       shell.voiceEvent(event),
     )),
+    giscloud: createGisCloudAtlas({ application }),
   });
   globalThis.__gmriAtlas = { shell, router, receipts, voice: voiceCtl };
   return shell;
