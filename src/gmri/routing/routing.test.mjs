@@ -29,6 +29,7 @@ import {
 } from './closures.js';
 import {
   CLOSURE_BUFFER_KM,
+  MAX_EXCLUDE_POLYGON_VERTICES,
   createSystemStateRouter,
   excludesForFullClosures,
   fullClosuresNearShapes,
@@ -554,6 +555,11 @@ test('only nearby full closures with geometry become heading-locked excludes; th
     ),
   );
   assert.ok(ex.exclude_polygons.length > 0);
+  const polygonVerts = ex.exclude_polygons.reduce(
+    (n, ring) => n + ring.length,
+    0,
+  );
+  assert.ok(polygonVerts <= MAX_EXCLUDE_POLYGON_VERTICES, polygonVerts);
   assert.ok(
     ex.exclude_polygons.every(
       (ring) =>
@@ -732,4 +738,69 @@ test('when a hard avoid has no path, try alternates and west vias before refusin
         Math.abs(viaReq.locations[1].lon - v.lon) < 1e-6,
     ),
   );
+});
+
+test('a successful seed avoid is kept if the refine pass fails on exclude_polygons', async () => {
+  const requests = [];
+  const trip = (t) => ({
+    summary: { length: t.km, time: t.min * 60 },
+    legs: [
+      {
+        shape: encode6(t.shape),
+        maneuvers: [{ instruction: 'Go', length: t.km, street_names: t.via }],
+      },
+    ],
+  });
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    if ((body.exclude_polygons || []).length)
+      return new Response(
+        JSON.stringify({
+          error:
+            'Exceeded maximum number of vertices for exclude_polygons: 100',
+        }),
+        { status: 400 },
+      );
+    const locs = body.exclude_locations || [];
+    const hasCorridor = (lat) =>
+      locs.some(
+        (e) =>
+          e.heading != null &&
+          Math.abs(e.lon + 97.32) < 0.001 &&
+          Math.abs(e.lat - lat) < 0.001,
+      );
+    const avoiding = hasCorridor(32.7) && hasCorridor(32.8);
+    const shape = avoiding
+      ? [BURLESON, ...WEST, HASLET]
+      : [BURLESON, ...I35, HASLET];
+    const via = avoiding ? ['Chisholm Trail Parkway'] : ['I 35W North'];
+    return new Response(
+      JSON.stringify({
+        trip: trip({
+          km: avoiding ? 75.1 : 52.7,
+          min: avoiding ? 58.6 : 31.3,
+          via,
+          shape,
+        }),
+      }),
+      { status: 200 },
+    );
+  };
+  const router = createSystemStateRouter({
+    valhallaUrl: 'http://v',
+    rules: validateRules(RULES),
+    corridors,
+    vias: AVOID_VIAS,
+    closures: async () => ({
+      items: CITY_CLOSURES.items,
+      feeds: [{ id: 'cfw-road-closures', ok: true, count: 1 }],
+    }),
+    fetchImpl,
+  });
+  const out = await router.route({ from: BURLESON, to: HASLET });
+  assert.equal(out.status, 'ok');
+  assert.equal(out.chosen.label, 'standing-rules');
+  assert.deepEqual(out.chosen.via, ['Chisholm Trail Parkway']);
+  assert.ok(requests.some((b) => (b.exclude_polygons || []).length));
 });

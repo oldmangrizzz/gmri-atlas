@@ -45,6 +45,8 @@ const CORRIDOR_TOUCH_KM = 0.06;
 export const CLOSURE_BUFFER_KM = 1.5;
 const CLOSURE_SAMPLE_POINTS = 8;
 const CLOSURE_POLYGON_WIDTH_KM = 0.02;
+/** Valhalla rejects exclude_polygons with more than 100 vertices total. */
+export const MAX_EXCLUDE_POLYGON_VERTICES = 90;
 const HEADING_TOLERANCE = 20;
 const VALHALLA_ALTERNATES = 3;
 /** Degrees of longitude west of an avoided corridor midpoint (~11 km at DFW). */
@@ -144,12 +146,14 @@ export function excludesForFullClosures(items) {
       });
     }
     const ring = bufferPolygon(
-      decimate(c.line, Math.min(16, c.line.length)),
+      decimate(c.line, Math.min(8, c.line.length)),
       CLOSURE_POLYGON_WIDTH_KM,
     );
     // Valhalla exclude_polygons are rings of [lon, lat] arrays, not {lat, lon}.
-    if (ring.length >= 4)
-      exclude_polygons.push(ring.map((p) => [p.lon, p.lat]));
+    const ll = ring.length >= 4 ? ring.map((pt) => [pt.lon, pt.lat]) : [];
+    const used = exclude_polygons.reduce((n, r) => n + r.length, 0);
+    if (ll.length && used + ll.length <= MAX_EXCLUDE_POLYGON_VERTICES)
+      exclude_polygons.push(ll);
   }
   return { exclude_locations, exclude_polygons };
 }
@@ -423,17 +427,11 @@ export function createSystemStateRouter({
     excludedIds = new Set(nearby.map((c) => c.id));
 
     if (nearby.length && (closureLocs.length || closurePolys.length)) {
-      // Drop seed candidates that still ride a nearby full closure; keep
-      // others unless we successfully refine the same label.
-      for (let i = candidates.length - 1; i >= 0; i--) {
-        const c = candidates[i];
-        if (
-          !c.error &&
-          c.shape &&
-          nearby.some((cl) => nearRoute(cl, c.shape, NEAR_ROUTE_KM))
-        )
-          candidates.splice(i, 1);
-      }
+      const ridesClosure = (c) =>
+        !c.error &&
+        c.shape &&
+        nearby.some((cl) => nearRoute(cl, c.shape, NEAR_ROUTE_KM));
+      const seedKept = candidates.filter((c) => !c.error && !ridesClosure(c));
       const refinePlans = [
         {
           label: 'unconstrained',
@@ -451,11 +449,21 @@ export function createSystemStateRouter({
           ),
           honorsHard: true,
         });
-      // Remove stale labels we are about to retry, including seed errors.
-      const refineLabels = new Set(refinePlans.map((p) => p.label));
-      for (let i = candidates.length - 1; i >= 0; i--)
-        if (refineLabels.has(candidates[i].label)) candidates.splice(i, 1);
+      const beforeRefine = candidates.length;
       for (const p of refinePlans) await runPlan(p);
+      const refined = candidates.splice(beforeRefine);
+      const refineOk = refined.filter((c) => !c.error);
+      const refineOkLabels = new Set(refineOk.map((c) => c.label));
+      const keptSeed = seedKept.filter((c) => !refineOkLabels.has(c.label));
+      // Prefer successful refined trips; keep seed trips that already avoided
+      // the nearby full closures if refine failed (e.g. polygon vertex cap).
+      candidates.splice(
+        0,
+        candidates.length,
+        ...refineOk,
+        ...keptSeed,
+        ...refined.filter((c) => c.error),
+      );
     }
     function honorsHardOk() {
       return candidates.some((c) => !c.error && c.honorsHard);
