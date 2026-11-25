@@ -68,7 +68,8 @@ body.gmri-atlas-mode:not(.gmri-atlas-intel) [data-gev-view='context'] {
 .gmri-intel-toggle,
 .gmri-panel-toggle,
 .gmri-preset,
-.gmri-send {
+.gmri-send,
+.gmri-listen {
   font: inherit;
   color: var(--gmri-fg);
   background: #1f2730;
@@ -143,4 +144,8 @@ body.gmri-atlas-mode:not(.gmri-atlas-intel) [data-gev-view='context'] {
 }
 .gmri-receipt[data-status='done'] {
   color: var(--gmri-accent);
+}
+.gmri-listen[aria-pressed='true'] {
+  border-color: #3fb7c8;
+  color: #3fb7c8;
 }

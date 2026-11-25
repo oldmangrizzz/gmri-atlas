@@ -1,0 +1,49 @@
+{
+  "format": "gmri.standing-avoid/1",
+  "doc": "Standing corridor avoid rules (Grizz's preferred routing). Each rule: where it applies (trip origin/destination areas), when (days/hours, America/Chicago), what to avoid (OSM road selector + bbox), how hard (hard = never use; soft = add penalty minutes), and the reason, which is read back when the rule changes a route.",
+  "rules": [
+    {
+      "id": "burleson-haslet-avoid-i35",
+      "added_by": "grizz",
+      "added": "2026-11-24",
+      "reason": "Burleson to Haslet: avoid 35 at all costs, even though it is the straight line.",
+      "applies": {
+        "from": {
+          "name": "Burleson",
+          "lat": 32.54208,
+          "lon": -97.32085,
+          "radius_km": 10
+        },
+        "to": {
+          "name": "Haslet",
+          "lat": 32.97445,
+          "lon": -97.34826,
+          "radius_km": 10
+        },
+        "both_directions": true,
+        "modes": ["auto"],
+        "when": {
+          "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+          "hours": ["00:00-24:00"]
+        }
+      },
+      "avoid": {
+        "roads": {
+          "ref_regex": "(^|;)\\s*I 35(W)?\\b",
+          "name_regex": "^(North|South) Freeway( Frontage Road)?$|^North South Freeway$|^I 35W (TEXpress|Express)$",
+          "highway": [
+            "motorway",
+            "motorway_link",
+            "trunk",
+            "primary",
+            "secondary",
+            "tertiary"
+          ]
+        },
+        "bbox": [-97.42, 32.58, -97.25, 32.94],
+        "spacing_m": 400
+      },
+      "strength": "hard"
+    }
+  ]
+}

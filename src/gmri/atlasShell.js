@@ -74,6 +74,9 @@ function collapsible(doc, { id, title, side }) {
  * @param {(on:boolean)=>void} [options.onIntelToggle]
  * @param {string} [options.agentStamp] stamp for operator commands
  * @param {()=>number} [options.now]
+ * @param {null|{start:()=>Promise<void>,stop:()=>void,label:string}} [options.voice]
+ *   hands-free voice control (mic -> ASR -> read-back -> confirm); null hides it
+ * @param {null|((text:string)=>Promise<void>)} [options.speak] spoken replies
  */
 export function createAtlasShell({
   doc = globalThis.document,
@@ -83,6 +86,8 @@ export function createAtlasShell({
   onIntelToggle = () => {},
   agentStamp = 'operator',
   now = () => Date.now(),
+  voice = null,
+  speak = null,
 } = {}) {
   const root = el(doc, 'div', {
     id: 'gmri-atlas',
@@ -234,6 +239,35 @@ export function createAtlasShell({
     '',
   );
   bar.append(input, send, receipt);
+  let listenBtn = null;
+  if (voice) {
+    listenBtn = el(
+      doc,
+      'button',
+      {
+        type: 'button',
+        class: 'gmri-listen',
+        'aria-pressed': 'false',
+        title: voice.label,
+      },
+      // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+      'Listen',
+    );
+    listenBtn.addEventListener('click', async () => {
+      const on = listenBtn.getAttribute('aria-pressed') !== 'true';
+      try {
+        if (on) await voice.start();
+        else voice.stop();
+        listenBtn.setAttribute('aria-pressed', String(on));
+        // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+        listenBtn.textContent = on ? 'Listening' : 'Listen';
+      } catch (error) {
+        // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+        receipt.textContent = `Microphone: ${error?.message || error}`;
+      }
+    });
+    bar.insertBefore(listenBtn, receipt);
+  }
   bar.addEventListener('submit', (event) => {
     event.preventDefault();
     submit(input.value);
@@ -253,6 +287,13 @@ export function createAtlasShell({
     }
     receipt.textContent = result.say || describe(result);
     receipt.setAttribute('data-status', result.status);
+    applyReceipt(result);
+    if (speak && result.say) speak(result.say).catch(() => {});
+    return result;
+  }
+
+  /** Reflect an executed receipt (typed or voice) in the strip and panels. */
+  function applyReceipt(result) {
     if (result.status === 'done') {
       input.value = '';
       if (result.action === 'set_layer_visibility') {
@@ -267,8 +308,37 @@ export function createAtlasShell({
           ? extractRouteSummary(result.result)
           : null;
       if (found) setRoute(found);
+      if (result.ledger) showLedger(result.ledger);
     }
-    return result;
+  }
+
+  /** Voice-loop events land on the same receipt line. */
+  function voiceEvent(event) {
+    // i18n-ignore: spoken GMRI Atlas prototype text (flag-gated), English until translated
+    if (event.type === 'heard') receipt.textContent = `Heard: ${event.text}`;
+    else if (event.type === 'readback') receipt.textContent = event.text;
+    // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+    else if (event.type === 'cancelled') receipt.textContent = 'Cancelled.';
+    else if (event.type === 'done' || event.type === 'answer') {
+      receipt.textContent = event.receipt.say || describe(event.receipt);
+      receipt.setAttribute('data-status', event.receipt.status);
+      if (event.type === 'done') {
+        if (event.receipt.status === 'done') input.value = '';
+        applyReceipt(event.receipt);
+      }
+    } else if (event.type === 'asr_error' || event.type === 'tts_error')
+      // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+      receipt.textContent = `Voice: ${event.error}`;
+  }
+
+  function showLedger(ledger) {
+    const rules = (ledger.rulesApplied || []).map((r) => r.id);
+    summary.title = [
+      `Depart ${ledger.departLocal}`,
+      rules.length ? `Rules: ${rules.join(', ')}` : 'No standing rules applied',
+      `Closures in force: ${ledger.closures?.inForce ?? 0} (${ledger.closures?.unlocated ?? 0} not yet located)`,
+      ...(ledger.reasonCodes || []),
+    ].join('\n');
   }
 
   function describe(result) {
@@ -306,6 +376,7 @@ export function createAtlasShell({
   return {
     root,
     submit,
+    voiceEvent,
     setRoute,
     setPriority,
     getState: () => ({ route, priority, enabledLayers: [...enabled] }),

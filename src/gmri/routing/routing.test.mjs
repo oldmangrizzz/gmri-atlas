@@ -1,0 +1,413 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import {
+  localClock,
+  valhallaLocalDateTime,
+  windowCovers,
+  validateWindow,
+} from './clock.js';
+import {
+  decodePolyline6,
+  distanceToLineKm,
+  decimate,
+  haversineKm,
+} from './geo.js';
+import {
+  activeRules,
+  excludeLocationsFor,
+  validateRules,
+} from './standingRules.js';
+import {
+  FEEDS,
+  inForce,
+  normalizeCfwAccidents,
+  normalizeCfwClosuresHtml,
+  normalizeDallasCalls,
+  normalizeWzdx,
+  fetchClosures,
+} from './closures.js';
+import { createSystemStateRouter } from './systemStateRouter.js';
+
+const RULES = JSON.parse(
+  readFileSync(
+    new URL('../../../gmri/routing/avoid-rules.json', import.meta.url),
+    'utf8',
+  ),
+);
+const BURLESON = { lat: 32.54208, lon: -97.32085, name: 'Burleson' };
+const HASLET = { lat: 32.97445, lon: -97.34826, name: 'Haslet' };
+const ARLINGTON = { lat: 32.7357, lon: -97.1081, name: 'Arlington' };
+const PLANO = { lat: 33.0198, lon: -96.6989, name: 'Plano' };
+
+function encode6(points) {
+  let out = '';
+  let pLat = 0;
+  let pLon = 0;
+  const enc = (v) => {
+    v = v < 0 ? ~(v << 1) : v << 1;
+    let s = '';
+    while (v >= 0x20) {
+      s += String.fromCharCode((0x20 | (v & 0x1f)) + 63);
+      v >>= 5;
+    }
+    return s + String.fromCharCode(v + 63);
+  };
+  for (const p of points) {
+    const lat = Math.round(p.lat * 1e6);
+    const lon = Math.round(p.lon * 1e6);
+    out += enc(lat - pLat) + enc(lon - pLon);
+    pLat = lat;
+    pLon = lon;
+  }
+  return out;
+}
+
+test('local clock is DFW time with day of week', () => {
+  // 2026-11-25T23:30Z is Wednesday 17:30 in Chicago (CST, UTC-6).
+  const c = localClock(new Date('2026-11-25T23:30:00Z'));
+  assert.deepEqual(c, { day: 'wed', minutes: 17 * 60 + 30, hhmm: '17:30' });
+  assert.equal(
+    valhallaLocalDateTime(new Date('2026-11-25T23:30:00Z')),
+    '2026-11-25T17:30',
+  );
+});
+
+test('time windows: plain, overnight wrap, day filter', () => {
+  const w = {
+    days: ['mon', 'tue', 'wed', 'thu', 'fri'],
+    hours: ['06:30-09:00', '15:30-19:00'],
+  };
+  assert.equal(windowCovers(w, { day: 'wed', minutes: 17 * 60 }), true);
+  assert.equal(windowCovers(w, { day: 'wed', minutes: 12 * 60 }), false);
+  assert.equal(windowCovers(w, { day: 'sat', minutes: 17 * 60 }), false);
+  const night = { days: ['fri'], hours: ['22:00-06:00'] };
+  assert.equal(windowCovers(night, { day: 'fri', minutes: 23 * 60 }), true);
+  assert.equal(windowCovers(night, { day: 'sat', minutes: 2 * 60 }), true);
+  assert.equal(windowCovers(night, { day: 'thu', minutes: 23 * 60 }), false);
+  assert.throws(() => validateWindow({ days: ['funday'] }), /bad day/);
+  assert.throws(() => validateWindow({ hours: ['7-9'] }), /bad time/);
+});
+
+test('shipped rule file validates; I-35 Burleson-Haslet rule is hard and both ways', () => {
+  const rules = validateRules(RULES);
+  const r = rules.find((x) => x.id === 'burleson-haslet-avoid-i35');
+  assert.equal(r.strength, 'hard');
+  assert.match(r.reason, /35/);
+  const clock = { day: 'wed', minutes: 17 * 60 };
+  assert.deepEqual(
+    activeRules(rules, { from: BURLESON, to: HASLET, clock }).map((x) => x.id),
+    [r.id],
+  );
+  assert.deepEqual(
+    activeRules(rules, { from: HASLET, to: BURLESON, clock }).map((x) => x.id),
+    [r.id],
+  );
+  assert.deepEqual(
+    activeRules(rules, { from: ARLINGTON, to: PLANO, clock }),
+    [],
+  );
+  assert.deepEqual(
+    activeRules(rules, {
+      from: BURLESON,
+      to: HASLET,
+      mode: 'pedestrian',
+      clock,
+    }),
+    [],
+  );
+});
+
+test('rule validation rejects missing reason, bad strength, soft without penalty', () => {
+  const base = (rule) => ({ format: 'gmri.standing-avoid/1', rules: [rule] });
+  const ok = { id: 'x', reason: 'r', strength: 'hard', avoid: { points: [] } };
+  assert.equal(validateRules(base(ok)).length, 1);
+  assert.throws(() => validateRules(base({ ...ok, reason: '' })), /reason/);
+  assert.throws(
+    () => validateRules(base({ ...ok, strength: 'maybe' })),
+    /strength/,
+  );
+  assert.throws(
+    () => validateRules(base({ ...ok, strength: 'soft' })),
+    /penalty_minutes/,
+  );
+  assert.throws(() => validateRules({ rules: [] }), /format/);
+});
+
+test('corridor points become heading-locked Valhalla exclude_locations', () => {
+  const ex = excludeLocationsFor({
+    points: [{ lat: 32.7, lon: -97.3, heading: 2 }],
+  });
+  assert.deepEqual(ex, [
+    { lat: 32.7, lon: -97.3, heading: 2, heading_tolerance: 20, radius: 0 },
+  ]);
+});
+
+test('geo helpers', () => {
+  const line = [
+    { lat: 32.5, lon: -97.3 },
+    { lat: 32.6, lon: -97.3 },
+  ];
+  assert.deepEqual(
+    decodePolyline6(encode6(line)).map((p) => [p.lat, p.lon]),
+    [
+      [32.5, -97.3],
+      [32.6, -97.3],
+    ],
+  );
+  assert.ok(distanceToLineKm({ lat: 32.55, lon: -97.3 }, line) < 0.001);
+  assert.ok(Math.abs(haversineKm(BURLESON, HASLET) - 48.2) < 1);
+  assert.equal(decimate([1, 2, 3, 4, 5, 6, 7], 3).join(), '1,4,7');
+});
+
+test('closure normalizers keep unlocated items and flag them', () => {
+  const acc = normalizeCfwAccidents({
+    features: [
+      {
+        geometry: { coordinates: [-97.38, 32.94] },
+        properties: {
+          ID: 7,
+          Severity: 'MAJOR',
+          Description: 'Major Accident',
+          Address: '1 MAIN',
+        },
+      },
+    ],
+  });
+  assert.equal(acc[0].severity, 'major');
+  assert.equal(acc[0].needsGeocode, false);
+  const dpd = normalizeDallasCalls([
+    {
+      incident_number: '1',
+      nature_of_call: '7XF - Major Accident Freeway',
+      location: 'I35 / X',
+      date: '2026-11-24T00:00:00.000',
+      time: '18:24:01',
+    },
+    {
+      incident_number: '2',
+      nature_of_call: '20 - Robbery',
+      location: 'Coit Rd',
+    },
+  ]);
+  assert.equal(dpd.length, 1);
+  assert.equal(dpd[0].needsGeocode, true);
+  const html =
+    '<table><tr><th>Project</th></tr><tr><td>McCandless Street</td><td>Azle Ave</td><td>23rd St</td><td>10/19/2026</td><td>12/19/2026</td><td>Full</td></tr></table>';
+  const clo = normalizeCfwClosuresHtml(html);
+  assert.equal(clo.length, 1);
+  assert.equal(clo[0].full, true);
+  assert.equal(clo[0].ends, '2026-12-19');
+  assert.equal(inForce(clo[0], new Date('2026-11-24T12:00:00Z')), true);
+  assert.equal(inForce(clo[0], new Date('2027-01-05T12:00:00Z')), false);
+  const wz = normalizeWzdx({
+    features: [
+      {
+        id: 'a',
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [-97.3, 32.7],
+            [-97.3, 32.71],
+          ],
+        },
+        properties: {
+          vehicle_impact: 'all-lanes-closed',
+          core_details: { road_names: ['IH 35W'] },
+        },
+      },
+    ],
+  });
+  assert.equal(wz[0].full, true);
+  assert.equal(wz[0].line.length, 2);
+});
+
+test('feeds list records verification and key needs; keyed feed is skipped without a key', async () => {
+  assert.ok(FEEDS.every((f) => f.verified && /^https:\/\//.test(f.url)));
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    if (url.includes('dallasopendata'))
+      return new Response('[]', { status: 200 });
+    if (url.includes('fortworthtexas.gov'))
+      return new Response('<table></table>', { status: 200 });
+    return new Response('{"features":[]}', { status: 200 });
+  };
+  const out = await fetchClosures({ fetchImpl });
+  assert.equal(
+    out.feeds.find((f) => f.id === 'drivetexas-conditions').error,
+    'no key configured',
+  );
+  assert.ok(!calls.some((u) => u.includes('drivetexas')));
+  assert.ok(out.feeds.filter((f) => f.ok).length >= 3);
+});
+
+function fakeValhalla({ direct, avoid, failAvoid = false }) {
+  const requests = [];
+  const trip = (t) => ({
+    summary: { length: t.km, time: t.min * 60 },
+    legs: [
+      {
+        shape: encode6(t.shape),
+        maneuvers: [{ instruction: 'Go', length: t.km, street_names: t.via }],
+      },
+    ],
+  });
+  return {
+    requests,
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      const avoiding = (body.exclude_locations || []).some(
+        (e) => e.heading != null,
+      );
+      if (avoiding && failAvoid)
+        return new Response(
+          JSON.stringify({ error: 'No path could be found' }),
+          { status: 400 },
+        );
+      return new Response(
+        JSON.stringify({ trip: trip(avoiding ? avoid : direct) }),
+        { status: 200 },
+      );
+    },
+  };
+}
+
+const I35 = [
+  { lat: 32.6, lon: -97.32 },
+  { lat: 32.9, lon: -97.32 },
+];
+const WEST = [
+  { lat: 32.6, lon: -97.45 },
+  { lat: 32.9, lon: -97.45 },
+];
+const corridors = {
+  'burleson-haslet-avoid-i35': {
+    points: [
+      { lat: 32.7, lon: -97.32, heading: 0 },
+      { lat: 32.8, lon: -97.32, heading: 0 },
+    ],
+  },
+};
+
+test('system-state router takes the slower route when a standing rule forbids the straight line', async () => {
+  const v = fakeValhalla({
+    direct: {
+      km: 52.7,
+      min: 31.3,
+      via: ['I 35W North'],
+      shape: [BURLESON, ...I35, HASLET],
+    },
+    avoid: {
+      km: 75.1,
+      min: 58.6,
+      via: ['FM 731', 'I 820'],
+      shape: [BURLESON, ...WEST, HASLET],
+    },
+  });
+  const router = createSystemStateRouter({
+    valhallaUrl: 'http://v',
+    rules: validateRules(RULES),
+    corridors,
+    fetchImpl: v.fetchImpl,
+  });
+  const out = await router.route({
+    from: BURLESON,
+    to: HASLET,
+    departAt: new Date('2026-11-25T23:00:00Z'),
+    agentStamp: 'grizz-voice',
+  });
+  assert.equal(out.status, 'ok');
+  assert.equal(out.chosen.label, 'standing-rules');
+  assert.deepEqual(out.chosen.via, ['FM 731', 'I 820']);
+  assert.match(out.say, /avoid 35 at all costs/);
+  assert.match(out.say, /adds about 27 minutes/);
+  assert.equal(out.ledger.agentStamp, 'grizz-voice');
+  assert.equal(out.ledger.departLocal, 'wed 17:00 (America/Chicago)');
+  assert.equal(v.requests[0].date_time.value, '2026-11-25T17:00');
+  assert.ok(out.ledger.reasonCodes.includes('NO_HISTORICAL_TRAFFIC'));
+});
+
+test('system-state router refuses rather than breaking a hard rule', async () => {
+  const v = fakeValhalla({
+    direct: {
+      km: 52.7,
+      min: 31.3,
+      via: ['I 35W North'],
+      shape: [BURLESON, HASLET],
+    },
+    avoid: null,
+    failAvoid: true,
+  });
+  const router = createSystemStateRouter({
+    valhallaUrl: 'http://v',
+    rules: validateRules(RULES),
+    corridors,
+    fetchImpl: v.fetchImpl,
+  });
+  const out = await router.route({ from: BURLESON, to: HASLET });
+  assert.equal(out.status, 'no_route');
+  assert.equal(out.chosen, null);
+  assert.match(out.say, /keeps your rule/);
+});
+
+test('soft rules and incidents on the route add penalty minutes and can flip the choice', async () => {
+  const soft = {
+    format: 'gmri.standing-avoid/1',
+    rules: [
+      {
+        id: 'soft-35',
+        reason: '35 backs up at rush hour',
+        strength: 'soft',
+        penalty_minutes: 30,
+        applies: { when: { hours: ['15:00-19:00'] } },
+        avoid: { points: [] },
+      },
+    ],
+  };
+  const v = fakeValhalla({
+    direct: {
+      km: 50,
+      min: 30,
+      via: ['I 35W'],
+      shape: [BURLESON, ...I35, HASLET],
+    },
+    avoid: null,
+  });
+  const router = createSystemStateRouter({
+    valhallaUrl: 'http://v',
+    rules: validateRules(soft),
+    corridors: { 'soft-35': corridors['burleson-haslet-avoid-i35'] },
+    closures: async () => ({
+      items: [
+        {
+          id: 'acc1',
+          kind: 'incident',
+          severity: 'major',
+          lat: 32.75,
+          lon: -97.32,
+          text: 'Major Accident',
+        },
+      ],
+      feeds: [],
+    }),
+    fetchImpl: v.fetchImpl,
+  });
+  const out = await router.route({
+    from: BURLESON,
+    to: HASLET,
+    departAt: new Date('2026-11-25T23:00:00Z'),
+  });
+  assert.equal(out.chosen.penaltyMinutes, 45);
+  assert.deepEqual(
+    out.chosen.reasons.map((r) => r.rule || r.incident),
+    ['soft-35', 'acc1'],
+  );
+  const offPeak = await router.route({
+    from: BURLESON,
+    to: HASLET,
+    departAt: new Date('2026-11-25T16:00:00Z'),
+  });
+  assert.equal(offPeak.chosen.penaltyMinutes, 15); // 10:00 local: soft rule asleep, accident still there
+});

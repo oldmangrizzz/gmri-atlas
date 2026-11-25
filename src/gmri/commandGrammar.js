@@ -16,10 +16,12 @@
 
 import { voiceLayerAliasMap } from '../voice/layerManifest.js';
 
-// Wake words, including how local ASR (Parakeet int8, box spike 2026-11-24)
-// actually heard "GEV": "Jev". Also "Atlas" and "God's Eye".
+// Wake words, including how local ASR (Parakeet int8, box 2026-11-24) actually
+// heard "GEV" from Piper voices: "Jev", "Jiv", "Jeff", and "Hv"/"Hev"/"Heyev" (the whole of "Hey GEV").
+// The loose spellings only count after "hey/ok/hi"; bare, only GEV, Hv/Hev/Heyev, Atlas
+// or God's Eye wake it.
 const WAKE =
-  /^(?:(?:hey|ok|okay|hi)\s+)?(?:gev|g\.?\s?e\.?\s?v\.?|jev|jeb|chev|gav|atlas|god'?s eye)\b[\s,:.!]*/i;
+  /^(?:(?:(?:hey|ok|okay|hi)[\s,]+)(?:gev|g\.?\s?e\.?\s?v\.?|jev|jiv|jeev|jeff|jeb|chev|gav|hv|atlas|god'?s eye)|gev|hv|hev|heyev|g\.\s?e\.\s?v\.?|atlas|god'?s eye)\b[\s,:.!]*/i;
 
 // Command verbs ASR mis-hears at the start of an utterance, from the same
 // spike: "route" -> "rou", "track" -> "truck". Only the first word is fixed.
@@ -27,9 +29,13 @@ const ASR_VERB_FIXES = [
   [/^(?:rou|root|rout|raut|rute)\b/i, 'route'],
   [/^truck\b/i, 'track'],
 ];
-/^(?:(?:hey|ok|okay)\s+)?(?:gev|g\.e\.v\.|atlas|god'?s eye)\b[\s,:]*/i;
 const POLITE =
   /\b(?:please|could you|can you|would you|for me|real quick|now)\b/gi;
+
+/** True when the utterance opens with a wake word ("Hey GEV", "Atlas", ...). */
+export function hasWakeWord(text) {
+  return WAKE.test(String(text ?? '').trim());
+}
 
 /** Lower-case, strip wake word, courtesy words and trailing punctuation. */
 export function normalizeUtterance(text) {

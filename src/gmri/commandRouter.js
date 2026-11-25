@@ -15,6 +15,7 @@
  */
 
 import { parseCommand } from './commandGrammar.js';
+import { decimate } from './routing/geo.js';
 
 const DEFAULT_LAYA_THRESHOLD = 0.6;
 
@@ -26,6 +27,11 @@ const DEFAULT_LAYA_THRESHOLD = 0.6;
  * @param {null|{explain:(q:{question:string,context:object,signal?:AbortSignal})=>Promise<string>}} [deps.explainer]
  * @param {(stamp:string)=>object} [deps.readContext] read-only world packet for explanations
  * @param {(event:object)=>void} [deps.audit] receipt sink (who asked, what ran, result)
+ * @param {null|((text:string)=>Promise<null|{canonical:string,lat:number,lon:number}>)} [deps.snapPlace]
+ *   DFW gazetteer snap for spoken place slots (ASR service /snap). Read-only.
+ * @param {null|{route:(q:object)=>Promise<object>}} [deps.routePlanner]
+ *   system-state router (gev-route service). Read-only planning; the map
+ *   only changes when the plan is executed.
  */
 export function createCommandRouter({
   runAction,
@@ -34,12 +40,154 @@ export function createCommandRouter({
   readContext = () => ({}),
   audit = () => {},
   layaThreshold = DEFAULT_LAYA_THRESHOLD,
+  snapPlace = null,
+  routePlanner = null,
 } = {}) {
   if (typeof runAction !== 'function')
     throw new TypeError('runAction is required');
 
+  async function snap(text) {
+    if (!snapPlace || !text) return null;
+    try {
+      return await snapPlace(text);
+    } catch {
+      return null; // snapping is optional; the heard text stands
+    }
+  }
+
+  /**
+   * Parse (and, when configured, snap place names and plan the route) without
+   * touching the map. Returns {parsed, via, readBack?, heard?}.
+   */
+  async function plan(utterance, { agentStamp = 'operator', signal } = {}) {
+    const { parsed, via } = await parseWithLaya(utterance, signal);
+    if (!parsed.ok) return { parsed, via };
+    const heard = {};
+    if (parsed.action === 'fly_to_location' && parsed.args.query) {
+      const hit = await snap(parsed.args.query);
+      if (hit && hit.canonical !== parsed.args.query) {
+        heard.query = parsed.args.query;
+        parsed.args = { ...parsed.args, query: hit.canonical };
+      }
+    }
+    const route =
+      parsed.action === 'annotate_map' &&
+      parsed.args.annotations?.[0]?.type === 'route'
+        ? parsed.args.annotations[0]
+        : null;
+    if (route) {
+      const ends = [route.points[0], route.points[route.points.length - 1]];
+      const snapped = await Promise.all(ends.map((p) => snap(p.target)));
+      snapped.forEach((hit, i) => {
+        if (hit && hit.canonical !== ends[i].target) {
+          heard[i ? 'to' : 'from'] = ends[i].target;
+          ends[i] = { ...ends[i], target: hit.canonical };
+        }
+      });
+      if (routePlanner) {
+        const mode =
+          { walking: 'pedestrian', cycling: 'bicycle' }[route.mode] || 'auto';
+        let planned = null;
+        try {
+          planned = await routePlanner.route({
+            from: snapped[0]
+              ? {
+                  lat: snapped[0].lat,
+                  lon: snapped[0].lon,
+                  name: snapped[0].canonical,
+                }
+              : ends[0].target,
+            to: snapped[1]
+              ? {
+                  lat: snapped[1].lat,
+                  lon: snapped[1].lon,
+                  name: snapped[1].canonical,
+                }
+              : ends[1].target,
+            mode,
+            agentStamp,
+          });
+        } catch {
+          planned = null;
+        }
+        if (planned?.status === 'ok' && planned.chosen?.shape?.length > 1) {
+          const pts = decimate(planned.chosen.shape, 12).map((p) => ({
+            latitude: p.lat,
+            longitude: p.lon,
+          }));
+          parsed.args = {
+            annotations: [
+              {
+                ...route,
+                points: pts,
+                label: `${ends[0].target} → ${ends[1].target}`,
+              },
+            ],
+          };
+          return {
+            parsed,
+            via,
+            readBack: planned.say,
+            ledger: planned.ledger,
+            heard,
+          };
+        }
+        if (planned?.status === 'no_route')
+          return {
+            parsed: { ok: false, kind: 'refused', rule: 'standing_rule' },
+            via,
+            say: planned.say,
+            ledger: planned.ledger,
+          };
+      }
+      parsed.args = {
+        annotations: [
+          {
+            ...route,
+            points: [ends[0], ...route.points.slice(1, -1), ends[1]],
+          },
+        ],
+      };
+    }
+    return { parsed, via, heard };
+  }
+
+  /** Run a plan from plan(). Map changes happen only here. */
+  async function execute(
+    planned,
+    utterance,
+    { agentStamp = 'operator', signal, started = Date.now() } = {},
+  ) {
+    const { parsed, via } = planned;
+    let outcome;
+    if (parsed.kind === 'refused') {
+      outcome = { status: 'refused', say: planned.say };
+    } else if (parsed.ok) {
+      const result = await runAction(parsed.action, parsed.args, {
+        signal,
+        agentStamp,
+      });
+      outcome = {
+        status: result?.ok === false ? 'failed' : 'done',
+        action: parsed.action,
+        args: parsed.args,
+        result,
+        say: result?.say ?? planned.readBack ?? null,
+        ...(planned.ledger ? { ledger: planned.ledger } : {}),
+      };
+    } else {
+      outcome = await answer(parsed, { agentStamp, signal });
+    }
+    return receiptOf({ agentStamp, utterance, via, parsed, outcome, started });
+  }
+
   async function handle(utterance, { agentStamp = 'operator', signal } = {}) {
     const started = Date.now();
+    const planned = await plan(utterance, { agentStamp, signal });
+    return execute(planned, utterance, { agentStamp, signal, started });
+  }
+
+  async function parseWithLaya(utterance, signal) {
     let parsed = parseCommand(utterance);
     let via = 'grammar';
 
@@ -66,43 +214,34 @@ export function createCommandRouter({
       }
     }
 
-    let outcome;
-    if (parsed.ok) {
-      const result = await runAction(parsed.action, parsed.args, {
-        signal,
-        agentStamp,
-      });
-      outcome = {
-        status: result?.ok === false ? 'failed' : 'done',
-        action: parsed.action,
-        args: parsed.args,
-        result,
-        say: result?.say ?? null,
-      };
-    } else if (parsed.kind === 'explain') {
-      if (!explainer) {
-        outcome = {
+    return { parsed, via };
+  }
+
+  async function answer(parsed, { agentStamp, signal }) {
+    if (parsed.kind === 'explain') {
+      if (!explainer)
+        return {
           status: 'unavailable',
           say: 'No explanation model is connected. Commands still work.',
         };
-      } else {
-        const text = await explainer.explain({
-          question: parsed.question,
-          context: readContext(agentStamp),
-          signal,
-        });
-        outcome = { status: 'explained', say: text };
-      }
-    } else if (parsed.kind === 'clarify') {
-      outcome = {
+      const text = await explainer.explain({
+        question: parsed.question,
+        context: readContext(agentStamp),
+        signal,
+      });
+      return { status: 'explained', say: text };
+    }
+    if (parsed.kind === 'clarify')
+      return {
         status: 'clarify',
         need: parsed.need,
         partial: parsed.partial ?? null,
         say: clarifyPrompt(parsed),
       };
-    } else {
-      outcome = { status: 'no_match', say: "I didn't catch a command." };
-    }
+    return { status: 'no_match', say: "I didn't catch a command." };
+  }
+
+  function receiptOf({ agentStamp, utterance, via, parsed, outcome, started }) {
     const receipt = {
       agentStamp,
       utterance: String(utterance),
@@ -119,7 +258,7 @@ export function createCommandRouter({
     return receipt;
   }
 
-  return { handle };
+  return { handle, plan, execute };
 }
 
 function clarifyPrompt(parsed) {

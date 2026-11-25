@@ -1,0 +1,133 @@
+/**
+ * Hands-free voice loop: utterance -> ASR -> plan -> spoken read-back ->
+ * spoken yes/no -> execute -> spoken result. No screen or phone needed.
+ *
+ * A new command must open with the wake word ("Hey GEV ..."), so ordinary
+ * conversation near the mic never moves the map. While a read-back is
+ * pending, the reply ("yes"/"confirm"/"10-4" or "no"/"cancel") needs no wake
+ * word. A pending read-back expires after `confirmMs` and is cancelled.
+ * Holds only the one pending plan; no conversation memory.
+ * @module gmri/voice/voiceLoop
+ */
+
+import { hasWakeWord } from '../commandGrammar.js';
+import { confirmationOf, readBackText } from './readBack.js';
+
+/**
+ * @param {object} d
+ * @param {(wav: Uint8Array) => Promise<{text: string}>} d.transcribe
+ * @param {{plan: Function, execute: Function}} d.router
+ * @param {(text: string) => Promise<void>} d.speak
+ * @param {(event: object) => void} [d.onEvent] UI hook: heard/readback/done/...
+ */
+export function createVoiceLoop({
+  transcribe,
+  router,
+  speak,
+  onEvent = () => {},
+  agentStamp = 'operator-voice',
+  confirmMs = 10000,
+  requireWake = true,
+  now = () => Date.now(),
+} = {}) {
+  let pending = null; // {planned, utterance, at}
+  let busy = Promise.resolve();
+
+  async function say(text) {
+    if (!text) return;
+    try {
+      await speak(text);
+    } catch (error) {
+      onEvent({ type: 'tts_error', error: String(error?.message || error) });
+    }
+  }
+
+  async function onText(text) {
+    const heard = String(text || '').trim();
+    if (!heard) return { type: 'empty' };
+    onEvent({ type: 'heard', text: heard });
+
+    if (pending && now() - pending.at > confirmMs) {
+      pending = null;
+      onEvent({ type: 'expired' });
+    }
+    if (pending) {
+      const answer = confirmationOf(heard);
+      if (answer === 'yes') {
+        const { planned, utterance } = pending;
+        pending = null;
+        const receipt = await router.execute(planned, utterance, {
+          agentStamp,
+        });
+        onEvent({ type: 'done', receipt });
+        const said =
+          receipt.status === 'done'
+            ? 'Done.' // i18n-ignore: spoken prototype text
+            : receipt.say || 'That did not work.'; // i18n-ignore: spoken prototype text
+        await say(said);
+        return { type: 'done', receipt };
+      }
+      if (answer === 'no') {
+        pending = null;
+        onEvent({ type: 'cancelled' });
+        // i18n-ignore: spoken GMRI Atlas prototype text (flag-gated), English until translated
+        await say('Cancelled.');
+        return { type: 'cancelled' };
+      }
+      if (!hasWakeWord(heard)) {
+        // i18n-ignore: spoken GMRI Atlas prototype text (flag-gated), English until translated
+        await say('Say yes or no.');
+        return { type: 'awaiting_confirmation' };
+      }
+      pending = null; // a fresh wake-word command replaces the pending one
+    }
+
+    if (requireWake && !hasWakeWord(heard)) {
+      onEvent({ type: 'ignored', text: heard });
+      return { type: 'ignored' };
+    }
+    const planned = await router.plan(heard, { agentStamp });
+    if (planned.parsed?.ok) {
+      const mine = { planned, utterance: heard, at: now() };
+      pending = mine;
+      const text = readBackText({
+        ...planned.parsed,
+        readBack: planned.readBack,
+      });
+      onEvent({ type: 'readback', text, planned });
+      await say(text);
+      // The confirm window opens when the read-back has finished speaking,
+      // not when it was planned (a long route read-back runs ~20 s).
+      if (pending === mine) mine.at = now();
+      return { type: 'readback', text };
+    }
+    // Refusals, clarifications, explanations and misses are spoken, never run.
+    const receipt = await router.execute(planned, heard, { agentStamp });
+    onEvent({ type: 'answer', receipt });
+    await say(receipt.say);
+    return { type: 'answer', receipt };
+  }
+
+  return {
+    /** Feed one utterance's audio (WAV bytes). Serialized: one at a time. */
+    onAudio(wav) {
+      busy = busy.then(async () => {
+        try {
+          const { text } = await transcribe(wav);
+          return await onText(text);
+        } catch (error) {
+          onEvent({
+            type: 'asr_error',
+            error: String(error?.message || error),
+          });
+          return { type: 'error' };
+        }
+      });
+      return busy;
+    },
+    onText: (text) => (busy = busy.then(() => onText(text))),
+    get pending() {
+      return pending ? { utterance: pending.utterance, at: pending.at } : null;
+    },
+  };
+}

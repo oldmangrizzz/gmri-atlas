@@ -41,11 +41,14 @@ async function mountAtlasShell(
   { doc = globalThis.document } = {},
 ) {
   const f = current();
-  const [{ createAtlasShell }, { createCommandRouter }] = await Promise.all([
-    import('./atlasShell.js'),
-    import('./commandRouter.js'),
-    import('./atlas.css'),
-  ]);
+  const [{ createAtlasShell }, { createCommandRouter }, voiceKit] =
+    await Promise.all([
+      import('./atlasShell.js'),
+      import('./commandRouter.js'),
+      import('./voice/bootVoice.js'),
+      import('./atlas.css'),
+    ]);
+  const voiceSetup = voiceKit.setupVoice({ doc });
   const voiceCommands = application.getComponents?.().tools?.voiceCommands;
   if (typeof voiceCommands?.runner !== 'function') {
     console.warn('[GMRI] Atlas mode: no GEV action runner; shell not mounted.');
@@ -54,8 +57,12 @@ async function mountAtlasShell(
   const runAction = (name, args, options = {}) =>
     voiceCommands.runner(name, args, options);
   const receipts = [];
+  let voiceCtl = null;
   const router = createCommandRouter({
     runAction,
+    laya: voiceSetup.laya,
+    snapPlace: voiceSetup.snapPlace,
+    routePlanner: voiceSetup.routePlanner,
     audit: (r) => {
       receipts.push(r);
       if (receipts.length > 50) receipts.shift();
@@ -70,7 +77,11 @@ async function mountAtlasShell(
       setIntelMode(on);
       globalThis.location?.reload();
     },
+    speak: voiceSetup.speak,
+    voice: (voiceCtl = voiceSetup.voiceControl(router, (event) =>
+      shell.voiceEvent(event),
+    )),
   });
-  globalThis.__gmriAtlas = { shell, router, receipts };
+  globalThis.__gmriAtlas = { shell, router, receipts, voice: voiceCtl };
   return shell;
 }
