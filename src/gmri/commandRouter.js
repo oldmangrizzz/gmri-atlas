@@ -50,6 +50,7 @@ export function createCommandRouter({
   routePlanner = null,
   getLocation = null,
   areaAwareness = null,
+  sceneSpeech = null,
 } = {}) {
   if (typeof runAction !== 'function')
     throw new TypeError('runAction is required');
@@ -136,15 +137,26 @@ export function createCommandRouter({
               },
             ],
           };
+          const destName = ends[1].target;
+          const dest = endForPlanner(ends[1], snapped[1]);
           return {
             parsed,
             via,
             notice,
             readBack: fromHere
-              ? phraseRouteFromHere(planned.say, ends[1].target)
+              ? phraseRouteFromHere(planned.say, destName)
               : planned.say,
             ledger: planned.ledger,
             heard,
+            guidance: {
+              shape: planned.chosen.shape,
+              maneuvers: planned.chosen.maneuvers || [],
+              from: endForPlanner(ends[0], snapped[0]),
+              to: dest,
+              mode,
+              km: planned.chosen.km,
+              minutes: planned.chosen.minutes,
+            },
           };
         }
         if (planned?.status === 'no_route')
@@ -180,6 +192,8 @@ export function createCommandRouter({
       outcome = { status: 'refused', say: planned.say };
     } else if (parsed.ok && parsed.action === 'area_awareness') {
       outcome = await briefAround(parsed);
+    } else if (parsed.ok && parsed.action === 'scene_speech') {
+      outcome = briefScene();
     } else if (parsed.ok) {
       const result = await runAction(parsed.action, parsed.args, {
         signal,
@@ -204,6 +218,7 @@ export function createCommandRouter({
       outcome,
       started,
       notice: planned.notice,
+      guidance: planned.guidance,
     });
   }
 
@@ -256,6 +271,20 @@ export function createCommandRouter({
     }
   }
 
+  function briefScene() {
+    const say =
+      typeof sceneSpeech === 'function'
+        ? sceneSpeech()
+        : sceneSpeech?.brief
+          ? sceneSpeech.brief()
+          : null;
+    return {
+      status: 'briefed',
+      action: 'scene_speech',
+      say: say || "I haven't heard anyone else.",
+    };
+  }
+
   async function parseWithLaya(utterance, signal) {
     const preSnap = await snapPlacesInTranscript(utterance, snap);
     const snappedText = preSnap.text;
@@ -278,8 +307,15 @@ export function createCommandRouter({
           // Laya only picks the verb; the grammar must still accept the result.
           const retry = mapLayaChoice(verdict.choice, snappedText);
           if (retry.kind !== 'no_match') {
-            parsed = retry;
-            via = 'laya';
+            const swap =
+              (parsed.action === 'scene_speech' &&
+                retry.action === 'area_awareness') ||
+              (parsed.action === 'area_awareness' &&
+                retry.action === 'scene_speech');
+            if (!swap) {
+              parsed = retry;
+              via = 'laya';
+            }
           }
         }
         // Reachable Laya with none / low confidence: keep the local parse
@@ -302,9 +338,21 @@ export function createCommandRouter({
           say: 'No explanation model is connected. Commands still work.',
         };
       try {
+        const base = readContext(agentStamp) || {};
+        const heardAround =
+          typeof sceneSpeech === 'function'
+            ? undefined
+            : sceneSpeech?.recent
+              ? sceneSpeech.recent()
+              : undefined;
         const text = await explainer.explain({
           question: parsed.question,
-          context: readContext(agentStamp),
+          context: {
+            ...base,
+            ...(heardAround && heardAround.length
+              ? { heardAround }
+              : {}),
+          },
           signal,
         });
         if (text) return { status: 'explained', say: text };
@@ -334,6 +382,7 @@ export function createCommandRouter({
     outcome,
     started,
     notice,
+    guidance,
   }) {
     const receipt = {
       agentStamp,
@@ -342,6 +391,7 @@ export function createCommandRouter({
       rule: parsed.rule ?? parsed.kind,
       ...outcome,
       ...(notice ? { notice } : {}),
+      ...(guidance ? { guidance } : {}),
       ms: Date.now() - started,
     };
     try {
@@ -447,7 +497,7 @@ export function phraseRouteFromHere(say, dest) {
   if (re.test(say))
     return say
       .replace(re, `$1Route to ${name} from your location: `)
-      .replace(/\\s+/g, ' ')
+      .replace(/\s+/g, ' ')
       .trim();
   return `Route to ${name} from your location. ${say}`
     .replace(/\s+/g, ' ')
@@ -527,6 +577,9 @@ function remainderAfterChoice(text, choice) {
 function mapLayaChoice(choice, text) {
   const rest = remainderAfterChoice(text, choice);
   switch (choice) {
+    case 'what did they say':
+    case "what's being said around me":
+      return parseCommand('what did they say');
     case 'area check':
     case 'around me':
     case "what's around me": {

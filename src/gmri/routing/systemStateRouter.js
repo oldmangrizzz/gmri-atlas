@@ -67,6 +67,11 @@ function summarize(trip) {
         instruction: m.instruction,
         km: m.length,
         streets: m.street_names || [],
+        type: m.type,
+        begin_shape_index: m.begin_shape_index,
+        end_shape_index: m.end_shape_index,
+        verbal_alert: m.verbal_transition_alert_instruction || null,
+        verbal_pre: m.verbal_pre_transition_instruction || null,
       })),
     );
     shape.push(...decodePolyline6(leg.shape || ''));

@@ -74,9 +74,13 @@ async function mountAtlasShell(
     snapPlace: voiceSetup.snapPlace,
     routePlanner: voiceSetup.routePlanner,
     areaAwareness: voiceSetup.routePlanner,
+    sceneSpeech: voiceSetup.scene,
     getLocation: () => readCurrentLocation({ application }),
     explainer: createSubQSavantExplainer({
       baseUrl: '/api/gmri/subq',
+    }),
+    readContext: () => ({
+      heardAround: voiceSetup.scene?.recent?.() || [],
     }),
     audit: (r) => {
       receipts.push(r);
@@ -93,6 +97,8 @@ async function mountAtlasShell(
       globalThis.location?.reload();
     },
     speak: voiceSetup.speak,
+    routePlanner: voiceSetup.routePlanner,
+    getLocation: () => readCurrentLocation({ application }),
     voice: (voiceCtl = voiceSetup.voiceControl(router, (event) =>
       shell.voiceEvent(event),
     )),

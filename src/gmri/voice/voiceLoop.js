@@ -1,12 +1,19 @@
 /**
- * Hands-free voice loop: utterance -> ASR -> plan -> spoken read-back ->
- * spoken yes/no -> execute -> spoken result. No screen or phone needed.
+ * Hands-free voice loop: listen -> enhance (on the service) -> transcribe
+ * every speaker -> attribute -> plan/read-back only for the partner.
  *
- * A new command must open with the wake word ("Hey Atlas ..."), so ordinary
- * conversation near the mic never moves the map. While a read-back is
- * pending, the reply ("yes"/"confirm"/"10-4" or "no"/"cancel") needs no wake
- * word. A pending read-back expires after `confirmMs` and is cancelled.
- * Holds only the one pending plan; no conversation memory.
+ * A person hears everyone at once. This loop does the same: every utterance
+ * is transcribed into session scene memory. Only the enrolled partner's
+ * attributed words can issue or confirm a command (so nobody else can
+ * trigger or "10-4" one). Uncertain attribution is treated as not-the-
+ * partner for commands, but the words are still kept. Other speech is
+ * available to "what did they say" and to the explanation model.
+ *
+ * A new command from the partner must open with the wake word ("Hey Atlas
+ * ..."). While a read-back is pending, the partner's reply ("yes" /
+ * "confirm" / "10-4" or "no" / "cancel") needs no wake word. A pending
+ * read-back expires after `confirmMs` and is cancelled. Holds only the
+ * one pending plan. Scene memory is session-only and is not a mind.
  * @module gmri/voice/voiceLoop
  */
 
@@ -17,10 +24,9 @@ import {
   ENROLL_DONE,
   ENROLL_PROMPT,
   MIN_ENROLL_UTTERANCES,
-  UNVERIFIED_NOTICE,
   enrollProgressNotice,
   isEnrollCommand,
-} from './speakerVerify.js';
+} from './listening.js';
 
 /**
  * @param {object} d
@@ -28,6 +34,8 @@ import {
  * @param {{plan: Function, execute: Function}} d.router
  * @param {(text: string) => Promise<void>} d.speak
  * @param {(event: object) => void} [d.onEvent] UI hook: heard/readback/done/...
+ * @param {(wav: Uint8Array) => Promise<object>} [d.attributeSpeaker]
+ * @param {{add: Function, brief?: Function, clear?: Function}} [d.scene]
  */
 export function createVoiceLoop({
   transcribe,
@@ -38,8 +46,9 @@ export function createVoiceLoop({
   confirmMs = 10000,
   requireWake = true,
   now = () => Date.now(),
-  verifySpeaker = null,
+  attributeSpeaker = null,
   enrollSpeaker = null,
+  scene = null,
 } = {}) {
   let pending = null; // {planned, utterance, at}
   let enrolling = null; // { wavs: Uint8Array[] }
@@ -179,16 +188,23 @@ export function createVoiceLoop({
             };
           }
 
-          const needsGate = Boolean(pending) || (heard && hasWakeWord(heard));
-          // A failed verify is spoken; it never silently drops a command
-          // (including a life-safety one) or a pending yes/10-4.
-          if (verifySpeaker && needsGate) {
-            const verdict = await verifySpeaker(wav);
-            if (verdict && verdict.ok === false) {
-              onEvent({ type: 'unverified', score: verdict.score });
-              await say(UNVERIFIED_NOTICE);
-              return { type: 'unverified', score: verdict.score };
-            }
+          let attribution = { role: 'skipped', canInstruct: true };
+          if (attributeSpeaker) {
+            attribution = await attributeSpeaker(wav);
+          }
+          if (heard && scene?.add) {
+            scene.add({ text: heard, attribution, at: now() });
+          }
+          // Only the partner's attributed words can issue or confirm a
+          // command. Everyone else's speech, and uncertain attribution,
+          // stay in the scene and are not spoken as a rejection.
+          if (attributeSpeaker && attribution && attribution.canInstruct === false) {
+            onEvent({
+              type: 'scene',
+              text: heard,
+              attribution,
+            });
+            return { type: 'scene', text: heard, attribution };
           }
           return await onText(text);
         } catch (error) {

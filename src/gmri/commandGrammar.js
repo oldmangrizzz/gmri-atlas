@@ -298,6 +298,20 @@ export function parseCommand(input) {
       viewMode: 'close',
     });
 
+  // --- what's being said around me (heard speech, not places) ---------------
+  if (
+    /^(?:what(?:'s| is|s)? being said(?: around(?: me| here| us)?)?|what are they saying(?: around(?: me| here)?)?|what did they say|what was just said|what did i just hear|who said what|repeat what they said)$/.test(
+      text,
+    )
+  )
+    return {
+      ok: true,
+      kind: 'briefing',
+      rule: 'heard_around',
+      action: 'scene_speech',
+      args: {},
+    };
+
   // --- area awareness (on-demand, around the current place; not a walk) ------
   if (
     /^(?:what(?:'s| is|s)?|whats|tell me(?: about)?|brief me(?: on)?)\s+(?:going on |happening )?(?:around|near)(?:\s+me|\s+here|\s+this area|\s+us)?$/.test(
@@ -355,6 +369,8 @@ export const GRAMMAR_EXAMPLES = Object.freeze([
   ['street view at Sundance Square', 'show_street_level'],
   ['clear the map', 'clear_annotations'],
   ["what's around me", 'area_awareness'],
+  ["what did they say", 'scene_speech'],
+  ["what's being said around me", 'scene_speech'],
   ['stop tracking', 'stop_tracking'],
   ['whole globe', 'zoom_to_globe'],
   ['explain this fire perimeter', 'explain → optional LLM'],

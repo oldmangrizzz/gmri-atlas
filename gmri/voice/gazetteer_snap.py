@@ -8,6 +8,7 @@ reads back what it heard and asks, rather than guessing.
 """
 import json
 import re
+from pathlib import Path
 
 import jellyfish
 from rapidfuzz import fuzz
@@ -28,11 +29,34 @@ def _phon(s):
         " " + " ".join(w for w in _norm(s).split() if w.isdigit())
 
 
+def _apply_overrides(entries, override_path):
+    path = Path(override_path)
+    if not path.is_file():
+        return entries
+    data = json.loads(path.read_text())
+    by_name = {e["name"]: e for e in entries}
+    for name, ov in (data.get("entries") or {}).items():
+        e = by_name.get(name)
+        if not e or not isinstance(ov, dict):
+            continue
+        if ov.get("aliases"):
+            e["aliases"] = sorted(set(e.get("aliases") or []) | set(ov["aliases"]))
+        if "lat" in ov:
+            e["lat"] = float(ov["lat"])
+        if "lon" in ov:
+            e["lon"] = float(ov["lon"])
+    return entries
+
+
 class Gazetteer:
     def __init__(self, path):
-        data = json.load(open(path))
+        path = Path(path)
+        data = json.loads(path.read_text())
+        entries = _apply_overrides(
+            data["entries"], path.with_name("gazetteer-overrides.json")
+        )
         self.rows = []
-        for e in data["entries"]:
+        for e in entries:
             for label in [e["name"], *e.get("aliases", [])]:
                 n = _norm(label)
                 if len(n) < 3:

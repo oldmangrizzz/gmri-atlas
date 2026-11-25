@@ -5,16 +5,17 @@ import {
   ENROLL_CANCELLED,
   ENROLL_DONE,
   ENROLL_PROMPT,
-  UNVERIFIED_NOTICE,
+  SCENE_EMPTY,
   clearEnrollment,
   cosine,
-  createSpeakerGate,
+  createPartnerVoice,
+  createSceneMemory,
   isEnrollCommand,
   loadEnrollment,
   meanEmbedding,
   readSpeakerConfig,
   saveEnrollment,
-} from './speakerVerify.js';
+} from './listening.js';
 
 function memoryStore(init = {}) {
   const data = { ...init };
@@ -58,7 +59,7 @@ test('mean embedding averages enrollment clips', () => {
   );
 });
 
-test('gate is off until enrolled and then accepts or rejects by cosine', async () => {
+test('attribution is skipped until enrolled and then names partner or other by cosine', async () => {
   const storage = memoryStore();
   const client = {
     embed: async (wav) => {
@@ -68,24 +69,30 @@ test('gate is off until enrolled and then accepts or rejects by cosine', async (
       return [0, 1];
     },
   };
-  const gate = createSpeakerGate({ client, storage, threshold: 0.5 });
-  assert.equal(gate.isEnrolled(), false);
-  assert.deepEqual(await gate.verify('same'), { ok: true, skipped: true });
-  await gate.enroll(['enroll-a', 'enroll-b', 'enroll-c']);
-  assert.equal(gate.isEnrolled(), true);
+  const voice = createPartnerVoice({ client, storage, threshold: 0.5 });
+  assert.equal(voice.isEnrolled(), false);
+  assert.deepEqual(await voice.attribute('same'), {
+    role: 'skipped',
+    canInstruct: true,
+  });
+  await voice.enroll(['enroll-a', 'enroll-b', 'enroll-c']);
+  assert.equal(voice.isEnrolled(), true);
   assert.equal(loadEnrollment(storage).embedding.length, 2);
-  const pass = await gate.verify('same');
-  assert.equal(pass.ok, true);
+  const pass = await voice.attribute('same');
+  assert.equal(pass.role, 'partner');
+  assert.equal(pass.canInstruct, true);
   assert.ok(pass.score > 0.5);
-  const fail = await gate.verify('other');
-  assert.equal(fail.ok, false);
+  const fail = await voice.attribute('other');
+  assert.equal(fail.role, 'other');
+  assert.equal(fail.canInstruct, false);
   clearEnrollment(storage);
-  assert.equal(gate.isEnrolled(), false);
+  assert.equal(voice.isEnrolled(), false);
 });
 
-test('a failed verify is spoken and never runs the command', async () => {
+test('speech from someone else is kept in the scene and never runs a command', async () => {
   const said = [];
   const runs = [];
+  const scene = createSceneMemory();
   const loop = createVoiceLoop({
     transcribe: async () => ({ text: 'Hey Atlas, route to Haslet' }),
     router: {
@@ -95,22 +102,32 @@ test('a failed verify is spoken and never runs the command', async () => {
       execute: async () => (runs.push('ran'), { status: 'done' }),
     },
     speak: async (s) => said.push(s),
-    verifySpeaker: async () => ({ ok: false, score: 0.1 }),
+    attributeSpeaker: async () => ({
+      role: 'other',
+      canInstruct: false,
+      score: 0.1,
+      embedding: [0, 1],
+    }),
+    scene,
   });
   const r = await loop.onAudio(new Uint8Array([1, 2, 3]));
-  assert.equal(r.type, 'unverified');
-  assert.deepEqual(said, [UNVERIFIED_NOTICE]);
+  assert.equal(r.type, 'scene');
+  assert.equal(r.attribution.role, 'other');
+  assert.deepEqual(said, []);
   assert.deepEqual(runs, []);
   assert.equal(loop.pending, null);
+  assert.equal(scene.others()[0].text, 'Hey Atlas, route to Haslet');
+  assert.equal(scene.brief().startsWith('Speaker 2 said:'), true);
 });
 
-test('a pending confirm that fails verify is spoken and stays pending', async () => {
+test('a pending confirm is not 10-4ed by someone else and stays pending', async () => {
   const said = [];
   const runs = [];
-  let verifyOk = true;
+  const scene = createSceneMemory();
+  let partner = true;
   const loop = createVoiceLoop({
     transcribe: async () => ({
-      text: verifyOk ? 'Hey Atlas, clear the map' : '10-4',
+      text: partner ? 'Hey Atlas, clear the map' : '10-4',
     }),
     router: {
       plan: async () => ({
@@ -120,18 +137,23 @@ test('a pending confirm that fails verify is spoken and stays pending', async ()
       execute: async () => (runs.push('ran'), { status: 'done' }),
     },
     speak: async (s) => said.push(s),
-    verifySpeaker: async () => ({ ok: verifyOk, score: verifyOk ? 0.9 : 0.05 }),
+    attributeSpeaker: async () =>
+      partner
+        ? { role: 'partner', canInstruct: true, score: 0.9, embedding: [1, 0] }
+        : { role: 'other', canInstruct: false, score: 0.05, embedding: [0, 1] },
+    scene,
   });
   const first = await loop.onAudio(new Uint8Array([1]));
   assert.equal(first.type, 'readback');
   assert.ok(loop.pending);
   said.length = 0;
-  verifyOk = false;
+  partner = false;
   const second = await loop.onAudio(new Uint8Array([2]));
-  assert.equal(second.type, 'unverified');
-  assert.deepEqual(said, [UNVERIFIED_NOTICE]);
+  assert.equal(second.type, 'scene');
+  assert.deepEqual(said, []);
   assert.deepEqual(runs, []);
-  assert.ok(loop.pending, 'pending confirm must still be waiting');
+  assert.ok(loop.pending, 'pending confirm must still be waiting for the partner');
+  assert.equal(scene.others().at(-1).text, '10-4');
 });
 
 test('enroll my voice is recognized with or without the wake word', () => {
@@ -173,7 +195,7 @@ test('unenrolled enroll-my-voice collects three phrases and does not run them', 
   assert.equal(said.at(-1), ENROLL_DONE);
 });
 
-test('cancel during enrollment is spoken and leaves the gate unenrolled', async () => {
+test('cancel during enrollment is spoken and leaves the partner unenrolled', async () => {
   const said = [];
   const enrolled = [];
   const texts = ['Hey Atlas, enroll my voice', 'cancel'];
@@ -191,18 +213,87 @@ test('cancel during enrollment is spoken and leaves the gate unenrolled', async 
   assert.equal(said.at(-1), ENROLL_CANCELLED);
 });
 
-test('re-enroll is verified; a failed verify never overwrites the voiceprint', async () => {
+test('re-enroll from someone else is not an instruction and never overwrites the voiceprint', async () => {
   const said = [];
   const enrolled = [];
+  const scene = createSceneMemory();
   const loop = createVoiceLoop({
     transcribe: async () => ({ text: 'Hey Atlas, enroll my voice' }),
     router: { plan: async () => ({ parsed: { ok: false } }), execute: async () => ({}) },
     speak: async (s) => said.push(s),
-    verifySpeaker: async () => ({ ok: false, score: 0.1 }),
+    attributeSpeaker: async () => ({
+      role: 'other',
+      canInstruct: false,
+      score: 0.1,
+      embedding: [0, 1],
+    }),
     enrollSpeaker: async () => enrolled.push('yes'),
+    scene,
   });
   const r = await loop.onAudio(new Uint8Array([1]));
-  assert.equal(r.type, 'unverified');
-  assert.deepEqual(said, [UNVERIFIED_NOTICE]);
+  assert.equal(r.type, 'scene');
+  assert.deepEqual(said, []);
   assert.deepEqual(enrolled, []);
+  assert.equal(scene.brief().includes('enroll my voice'), true);
+});
+
+test('an unreliable embedding is uncertain: not an instruction, still transcribed', async () => {
+  const storage = memoryStore();
+  const client = {
+    embed: async (wav) => {
+      if (String(wav).startsWith('enroll')) return [1, 0];
+      return { embedding: [0.99, 0.1], quality: { reliable: false, snr_est: -8 } };
+    },
+  };
+  const voice = createPartnerVoice({ client, storage, threshold: 0.5 });
+  await voice.enroll(['enroll-a', 'enroll-b', 'enroll-c']);
+  const fail = await voice.attribute('probe');
+  assert.equal(fail.role, 'uncertain');
+  assert.equal(fail.canInstruct, false);
+
+  const said = [];
+  const runs = [];
+  const scene = createSceneMemory();
+  const loop = createVoiceLoop({
+    transcribe: async () => ({ text: 'Hey Atlas, route to Haslet' }),
+    router: {
+      plan: async () => ({
+        parsed: { ok: true, kind: 'action', action: 'annotate_map' },
+      }),
+      execute: async () => (runs.push('ran'), { status: 'done' }),
+    },
+    speak: async (s) => said.push(s),
+    attributeSpeaker: async () => fail,
+    scene,
+  });
+  const r = await loop.onAudio(new Uint8Array([1]));
+  assert.equal(r.type, 'scene');
+  assert.deepEqual(said, []);
+  assert.deepEqual(runs, []);
+  assert.equal(scene.others()[0].label, 'someone');
+  assert.equal(scene.brief() !== SCENE_EMPTY, true);
+});
+
+test('what they said is a brief of other speakers only', () => {
+  const scene = createSceneMemory();
+  assert.equal(scene.brief(), SCENE_EMPTY);
+  scene.add({
+    text: 'Hey Atlas, clear the map',
+    role: 'partner',
+    embedding: [1, 0],
+  });
+  scene.add({
+    text: 'watch the left side',
+    role: 'other',
+    embedding: [0, 1],
+  });
+  scene.add({
+    text: 'still on the left',
+    role: 'other',
+    embedding: [0, 0.99],
+  });
+  const brief = scene.brief();
+  assert.equal(brief.includes('Speaker 2 said: watch the left side'), true);
+  assert.equal(brief.includes('still on the left'), true);
+  assert.equal(brief.includes('clear the map'), false);
 });

@@ -93,7 +93,9 @@ export const LAYA_INTENT_CRITERIA = Object.freeze({
   'clear the map':
     'remove drawings and routes. Examples: clear the map, clear the drawings',
   'around me':
-    "a briefing of what is nearby. Examples: what's around me, what's going on around here, anything near me, area check, what's nearby, around me, what's around a place",
+    "a briefing of what is nearby as places and events, not what people just said. Examples: what's around me, what's going on around here, anything near me, area check, what's nearby, around me, what's around a place",
+  'what did they say':
+    "a briefing of speech just heard around the listener, not places. Examples: what did they say, what's being said around me, what are they saying, what was just said, who said what",
   'stop tracking': 'stop following a tracked object',
   'whole globe': 'reset the camera to the whole earth',
   'street view': 'open street-level imagery at a place',
@@ -113,8 +115,10 @@ export const LAYA_AROUND_CRITERIA = Object.freeze({
   'around me':
     "what's around me, what's going on around here, anything near me, what's nearby, around me, what's around a place, brief me on this area, near me",
   'area check': 'area check, area briefing, check the area',
+  'what did they say':
+    "what did they say, what's being said around me, what are they saying, what was just said, who said what",
   other:
-    'directions, show a place, layers, zoom, tracking, explain, greetings, or anything that is not an area briefing',
+    'directions, show a place, layers, zoom, tracking, explain, greetings, what people just said, or anything that is not an area briefing',
 });
 
 export const LAYA_AROUND_INSTRUCTIONS =
@@ -236,6 +240,13 @@ export function pickLayaAnswers(
   const aroundP = numConf(around);
   const intentChoice = intent.choice ?? 'none';
   const intentP = numConf(intent);
+  if (
+    aroundChoice === 'what did they say' &&
+    Number.isFinite(aroundP) &&
+    aroundP >= aroundMin
+  ) {
+    return { choice: 'what did they say', confidence: aroundP };
+  }
   const isAround =
     aroundChoice === 'around me' || aroundChoice === 'area check';
   const aroundOk = isAround && Number.isFinite(aroundP) && aroundP >= aroundMin;

@@ -1,15 +1,40 @@
-# Voice enrollment, distributed capture, and speaker verification (design; not built)
+# Listening, partner voice, and scene understanding
 
-Target: after a short enrollment, GEV hears the enrolled speaker in extreme
-noise. The core of the noise design is a **distributed microphone array**:
+Build it like a person listens. A person hears everyone at once, separates
+voices from noise (cocktail-party), knows their partner's voice, tracks who
+said what and (later) their tone and urgency, and understands meaning in
+context, while only the partner's words count as instructions.
+
+After a short enrollment, GEV listens continuously while Listen is on:
+enhance → diarize / segment → transcribe **every** speaker → attribute
+each segment (the enrolled partner vs Speaker 2, Speaker 3, …, or
+uncertain; radio / PA when we can detect it). Only speech attributed to
+the partner can issue or confirm a command, so nobody else can trigger
+or “10-4” one. Everyone else's words are still transcribed and kept as
+**live scene context** — session-only, in memory, never persisted, never
+identifying a person beyond “another speaker.” That scene is what “what
+did they say” / “what's being said around me” reads back, and it is
+available to the explanation model. Uncertain attribution is treated as
+not-the-partner for commands, but is still transcribed.
+
+This is not a filter or a gate that blocks other voices. Situational
+awareness means hearing and meaningfully understanding everyone around
+him.
+
+The longer-term capture target is still a **distributed microphone array**:
 watch + phone + two ELEHEAR Beyond hearing aids is at least four devices,
-and some of those devices have more than one microphone. Channels are time-
-aligned (including Bluetooth latency), beamformed / extracted for the
-enrolled voice, and gated by speaker verification.
+and some of those devices have more than one microphone. Channels would
+be time-aligned (including Bluetooth latency) and used for attention —
+pulling voices out of noise — not for dropping anyone. The watch path is
+not built. The current voice loop (`onAudio` / `onText` / `speak`, with
+session scene memory in `listening.js`) does not assume a single desktop
+mic, so a watch or phone app can feed it later.
 
-This is the target architecture. It is not built yet. The current voice loop
-(`onAudio` / `onText` / `speak`) does not assume a single desktop mic, so a
-watch or phone app can feed it later.
+On today's phone path, “continuous listening” is the Listen gesture
+followed by utterance-after-utterance capture (Safari cannot do
+background always-on capture). Each utterance is enhanced, transcribed,
+and attributed. Overlap inside a single clip is a known limit of this
+pass; it is measured in `eval_scene.py`.
 
 ## Devices and what they actually expose
 
@@ -82,15 +107,20 @@ LE Audio Hearing Access Profile exposes per-aid mics, the same array
 interface can take them.
 
 ## Pipeline
-multi-device capture → time alignment (Bluetooth and Watch latency /
-jitter; cross-correlation plus capture timestamps; do not assume a shared
-sample clock) → enhancement → **target-speaker extraction** conditioned on
-the enrolled embedding → VAD → ASR → **speaker verification** gate →
-grammar → read-back → confirm.
+continuous listen (while Listen is on) → multi-device capture, when the
+array exists (time alignment for Bluetooth and Watch latency / jitter;
+cross-correlation plus capture timestamps; do not assume a shared sample
+clock) → enhancement (voices out of noise) → diarization / segmentation
+→ Voz transcription of **all** speakers → **speaker attribution**
+(enrolled partner voiceprint vs session-local Speaker 2, 3, …; uncertain
+if the embedding is junk; radio / PA later if detectable) → scene memory
+(session only) → grammar / read-back / confirm **only** for partner-
+attributed speech.
 
-Only verified speech can issue or confirm a command. Enrollment is about
-30–60 s, stored as one embedding per enrolled voice, on the device; GEV
-does not make it part of a mind.
+Enrollment is about 30–60 s, stored as one embedding for the partner, on
+the device; GEV does not make it part of a mind. Other voices are never
+enrolled and never named. Tone and urgency are part of the listening
+model and are not measured on this pass.
 
 ## Candidates (local)
 | Stage | Candidates | Notes |
@@ -104,7 +134,11 @@ Under a jet at full power, no software recovers speech from a distant open
 mic. The watch, worn at the wrist, and a close phone are the practical
 capture points until per-aid mics are actually exposed.
 
-## How it would be measured
-Enroll, then score false accepts and false rejects on clean, 5 dB, 0 dB and
-−5 dB mixes using real recorded noise (sirens, diesel, crowd, rotor/jet),
-and on multi-device recordings once the watch and phone apps exist.
+## How it is measured
+Enroll, then score partner false accepts and false rejects (an other
+speaker taken as the partner, or the partner missed) on clean, 5 / 0 /
+−5 / −10 dB mixes using real recorded noise (sirens, diesel, crowd,
+rotor/jet). Also score Voz WER on the partner and on **non-partner**
+speech, including overlap, with and without enhancement (`eval_noise.py`,
+`eval_scene.py`). Multi-device recordings come later, once the watch and
+phone apps exist.

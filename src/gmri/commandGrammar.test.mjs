@@ -443,6 +443,31 @@ test("what's around me is area awareness, not an explanation", () => {
   assert.equal(parseCommand('what is a fire perimeter').kind, 'explain');
 });
 
+test("what's being said around me is heard speech, not area awareness", () => {
+  for (const phrase of [
+    'what did they say',
+    "Hey Atlas, what's being said around me",
+    'what are they saying',
+    'what was just said',
+    'who said what',
+  ]) {
+    const parsed = parseCommand(phrase);
+    assert.equal(parsed.action, 'scene_speech', phrase);
+    assert.equal(parsed.kind, 'briefing', phrase);
+  }
+  assert.equal(parseCommand("what's around me").action, 'area_awareness');
+});
+
+test('pickLayaAnswers prefers what they said over an area briefing', () => {
+  assert.deepEqual(
+    pickLayaAnswers({
+      around: { choice: 'what did they say', confidence: 0.92 },
+      intent: { choice: 'around me', confidence: 0.7 },
+    }),
+    { choice: 'what did they say', confidence: 0.92 },
+  );
+});
+
 test('area awareness briefing uses the current or snapped location and does not run a map action', async () => {
   const ran = [];
   const router = createCommandRouter({
@@ -599,3 +624,21 @@ test('gazetteer snap runs before Laya sees the transcript', async () => {
   assert.equal(r.via, 'laya');
   assert.equal(r.parsed.partial.toTarget, 'Haslet');
 });
+
+test('scene speech briefs session memory and does not run a map action', async () => {
+  const ran = [];
+  const router = createCommandRouter({
+    runAction: async (name) => (ran.push(name), { ok: true }),
+    sceneSpeech: () => 'Speaker 2 said: watch the left side',
+  });
+  const r = await router.handle('Hey Atlas, what did they say');
+  assert.equal(r.action, 'scene_speech');
+  assert.equal(r.status, 'briefed');
+  assert.equal(r.say, 'Speaker 2 said: watch the left side');
+  assert.deepEqual(ran, []);
+  const empty = await createCommandRouter({
+    runAction: async () => ({ ok: true }),
+  }).handle("what's being said around me");
+  assert.equal(empty.say, "I haven't heard anyone else.");
+});
+

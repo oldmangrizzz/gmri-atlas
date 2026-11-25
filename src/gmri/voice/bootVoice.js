@@ -14,10 +14,11 @@ import {
 } from './services.js';
 import { createVoiceLoop } from './voiceLoop.js';
 import {
+  createPartnerVoice,
+  createSceneMemory,
   createSpeakerClient,
-  createSpeakerGate,
   readSpeakerConfig,
-} from './speakerVerify.js';
+} from './listening.js';
 
 export function setupVoice({
   doc = globalThis.document,
@@ -27,21 +28,26 @@ export function setupVoice({
   const tts = config.tts ? createTtsClient({ url: config.tts }) : null;
   const route = config.route ? createRouteClient({ url: config.route }) : null;
   const speakerCfg = readSpeakerConfig();
-  const speakerGate =
+  const scene = createSceneMemory();
+  const partnerVoice =
     speakerCfg.enabled && speakerCfg.url
-      ? createSpeakerGate({
+      ? createPartnerVoice({
           client: createSpeakerClient({ url: speakerCfg.url }),
         })
       : null;
-  // Check enrollment at call time so a just-finished enroll starts gating
-  // in this same session. Unenrolled (or flag-off) traffic is unchanged.
-  const verifySpeaker = speakerGate
+  // Check enrollment at call time so a just-finished enroll starts
+  // attributing in this same session. Unenrolled (or flag-off) traffic
+  // is unchanged: every voice can still be an instruction.
+  const attributeSpeaker = partnerVoice
     ? async (wav) => {
-        if (!speakerGate.isEnrolled()) return { ok: true, skipped: true };
-        return speakerGate.verify(wav);
+        if (!partnerVoice.isEnrolled())
+          return { role: 'skipped', canInstruct: true };
+        return partnerVoice.attribute(wav);
       }
     : null;
-  const enrollSpeaker = speakerGate ? (wavs) => speakerGate.enroll(wavs) : null;
+  const enrollSpeaker = partnerVoice
+    ? (wavs) => partnerVoice.enroll(wavs)
+    : null;
   let speaker = null;
   const speak = tts
     ? async (text) => {
@@ -55,7 +61,8 @@ export function setupVoice({
     laya: config.laya
       ? createLayaIntentClassifier({ baseUrl: config.laya })
       : null,
-    speaker: speakerGate,
+    speaker: partnerVoice,
+    scene,
     snapPlace: asr ? (text) => asr.snap(text) : null,
     routePlanner: route,
     speak,
@@ -67,15 +74,16 @@ export function setupVoice({
         router,
         speak: speak || (async () => {}),
         onEvent,
-        verifySpeaker,
+        attributeSpeaker,
         enrollSpeaker,
+        scene,
       });
       let mic = null;
       return {
         loop,
         label:
           // i18n-ignore: spoken GMRI Atlas prototype text (flag-gated), English until translated
-          'Hands-free: say "Hey Atlas, ..." then yes or no. Powered by Desert Ant Labs.',
+          'Listening: say "Hey Atlas, ..." then yes or no. Powered by Desert Ant Labs.',
         async start() {
           const { startMicrophone, unlockPlayback } =
             await import('./microphone.js');
@@ -99,6 +107,7 @@ export function setupVoice({
         stop() {
           mic?.stop();
           mic = null;
+          scene.clear();
         },
       };
     },

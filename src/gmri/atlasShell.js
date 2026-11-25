@@ -22,6 +22,7 @@ import {
   formatRouteSummary,
   presetLayerIds,
 } from './atlasLayout.js';
+import { createGuidance, phraseUpcoming, requestScreenWakeLock } from './guidance.js';
 
 function el(doc, tag, attrs = {}, text) {
   const node = doc.createElement(tag);
@@ -89,6 +90,8 @@ export function createAtlasShell({
   voice = null,
   speak = null,
   giscloud = null,
+  routePlanner = null,
+  getLocation = null,
 } = {}) {
   const root = el(doc, 'div', {
     id: 'gmri-atlas',
@@ -98,6 +101,66 @@ export function createAtlasShell({
   const enabled = new Set();
   let route = null;
   let priority = 'ROUTINE';
+  const guidance = createGuidance({
+    speak: speak || (async () => {}),
+    requestWakeLock: () =>
+      requestScreenWakeLock(globalThis.navigator?.wakeLock, doc),
+    reroute: async (point) => {
+      if (!routePlanner?.route || !route?.guidance?.to) return null;
+      const dest = route.guidance.to;
+      const planned = await routePlanner.route({
+        from: { lat: point.lat, lon: point.lon, name: 'your location' },
+        to: dest,
+        mode: route.guidance.mode || 'auto',
+        agentStamp,
+      });
+      if (planned?.status !== 'ok' || !planned.chosen?.shape?.length) return null;
+      const next = {
+        ...route.guidance,
+        shape: planned.chosen.shape,
+        maneuvers: planned.chosen.maneuvers || [],
+        from: { lat: point.lat, lon: point.lon, name: 'your location' },
+        to: dest,
+        km: planned.chosen.km,
+        minutes: planned.chosen.minutes,
+      };
+      try {
+        await runAction(
+          'annotate_map',
+          {
+            annotations: [
+              {
+                type: 'route',
+                points: planned.chosen.shape.map((pt) => ({
+                  latitude: pt.lat,
+                  longitude: pt.lon,
+                })),
+                mode: route.guidance.mode || 'driving',
+                label: dest.name || 'route',
+                here: true,
+              },
+            ],
+          },
+          { agentStamp },
+        );
+      } catch {
+        /* spoken guidance still updates if the map write fails */
+      }
+      return next;
+    },
+    onUpdate: (u) => {
+      if (u.kind === 'progress' && u.next) {
+        nextTurn.textContent = phraseUpcoming(
+          u.next.maneuver,
+          u.next.distM,
+        ).replace(/\.$/, '');
+      } else if (u.kind === 'arrived') {
+        nextTurn.textContent = 'Arrived';
+      } else if (u.kind === 'off_route' || u.kind === 'rerouted') {
+        nextTurn.textContent = 'Rerouting';
+      }
+    },
+  });
 
   // --- top strip -------------------------------------------------------------
   const strip = el(doc, 'header', {
@@ -321,8 +384,10 @@ export function createAtlasShell({
     listenBtn.addEventListener('click', async () => {
       const on = listenBtn.getAttribute('aria-pressed') !== 'true';
       try {
-        if (on) await voice.start();
-        else voice.stop();
+        if (on) {
+          await voice.start();
+          getLocation?.();
+        } else voice.stop();
         listenBtn.setAttribute('aria-pressed', String(on));
         // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
         listenBtn.textContent = on ? 'Listening' : 'Listen';
@@ -372,7 +437,23 @@ export function createAtlasShell({
         result.action === 'annotate_map'
           ? extractRouteSummary(result.result)
           : null;
-      if (found) setRoute(found);
+      if (result.guidance?.shape?.length) {
+        setRoute({
+          ...(found || {}),
+          distanceM:
+            found?.distanceM ??
+            (Number.isFinite(result.guidance.km)
+              ? result.guidance.km * 1000
+              : null),
+          durationS:
+            found?.durationS ??
+            (Number.isFinite(result.guidance.minutes)
+              ? result.guidance.minutes * 60
+              : null),
+          mode: found?.mode ?? result.guidance.mode ?? null,
+          guidance: result.guidance,
+        });
+      } else if (found) setRoute(found);
       if (result.ledger) showLedger(result.ledger);
     }
   }
@@ -422,6 +503,8 @@ export function createAtlasShell({
     // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
     eta.textContent = when ? `ETA ${when}` : '';
     renderHazards();
+    if (route?.guidance?.shape?.length) guidance.start(route.guidance);
+    else guidance.stop();
   }
 
   function setPriority(level) {
@@ -446,6 +529,7 @@ export function createAtlasShell({
     setPriority,
     getState: () => ({ route, priority, enabledLayers: [...enabled] }),
     destroy() {
+      guidance.stop();
       root.remove();
       doc.body.classList.remove('gmri-atlas-mode', 'gmri-atlas-intel');
     },

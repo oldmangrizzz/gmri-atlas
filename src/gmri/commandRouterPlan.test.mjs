@@ -243,3 +243,58 @@ test('phraseRouteFromHere reorders a planner sentence around the device origin',
     'Route to Haslet from your location: 41 kilometers, about 35 minutes. Avoid I-35.',
   );
 });
+
+test("take me to Cook Children's uses GPS origin, snaps the main campus, and keeps maneuvers for guidance", async () => {
+  const ran = [];
+  const shape = [
+    { lat: 32.542, lon: -97.321 },
+    { lat: 32.65, lon: -97.33 },
+    { lat: 32.73648, lon: -97.3408 },
+  ];
+  const maneuvers = [
+    { instruction: 'Drive north.', begin_shape_index: 0, km: 20 },
+    {
+      instruction: 'Turn right onto 7th Avenue.',
+      begin_shape_index: 2,
+      km: 0.4,
+    },
+  ];
+  const router = createCommandRouter({
+    runAction: async (n, a) => (ran.push([n, a]), { ok: true }),
+    getLocation: async () => ({ lat: 32.542, lon: -97.321, source: 'gps' }),
+    snapPlace: async (text) => {
+      if (/cook/i.test(text))
+        return {
+          canonical: "Cook Children's Medical Center",
+          lat: 32.73648,
+          lon: -97.3408,
+        };
+      return null;
+    },
+    routePlanner: {
+      route: async (q) => {
+        assert.equal(q.from.name, 'your location');
+        assert.equal(q.to.name, "Cook Children's Medical Center");
+        assert.equal(q.to.lat, 32.73648);
+        return {
+          status: 'ok',
+          say: "Route your location to Cook Children's Medical Center: 30 kilometers, about 28 minutes.",
+          chosen: { shape, maneuvers, km: 30, minutes: 28 },
+          ledger: { rulesApplied: [], closures: { inForce: 0, unlocated: 0 } },
+        };
+      },
+    },
+  });
+  const p = await router.plan("Hey Atlas, take me to Cook Children's");
+  assert.equal(p.parsed.ok, true);
+  assert.equal(p.parsed.action, 'annotate_map');
+  assert.equal(p.parsed.args.annotations[0].here, true);
+  assert.match(p.readBack, /Route to Cook Children's Medical Center from your location/);
+  assert.equal(p.guidance.to.name, "Cook Children's Medical Center");
+  assert.equal(p.guidance.maneuvers.length, 2);
+  assert.equal(p.guidance.shape.length, 3);
+  const r = await router.execute(p, "Hey Atlas, take me to Cook Children's");
+  assert.equal(r.status, 'done');
+  assert.equal(r.guidance.shape.length, 3);
+  assert.equal(ran[0][0], 'annotate_map');
+});
