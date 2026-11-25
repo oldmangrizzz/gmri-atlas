@@ -68,9 +68,10 @@ export function setupVoice({
     speak,
     /** Hands-free control for the shell's Listen button, or null without ASR. */
     voiceControl(router, onEvent) {
-      if (!asr) return null;
       const loop = createVoiceLoop({
-        transcribe: (wav) => asr.transcribe(wav),
+        transcribe: asr
+          ? (wav) => asr.transcribe(wav)
+          : async () => ({ text: '' }),
         router,
         speak: speak || (async () => {}),
         onEvent,
@@ -78,6 +79,16 @@ export function setupVoice({
         enrollSpeaker,
         scene,
       });
+      if (!asr) {
+        return {
+          loop,
+          label: 'Type a command, then yes or no to confirm.',
+          async start() {},
+          stop() {
+            scene.clear();
+          },
+        };
+      }
       let mic = null;
       return {
         loop,

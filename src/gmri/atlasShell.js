@@ -407,6 +407,20 @@ export function createAtlasShell({
     const value = String(text ?? '').trim();
     if (!value) return null;
     receipt.textContent = '…';
+    // Same path as voice: plan, speak Confirm?, wait for yes. Never OpenAI.
+    if (typeof voice?.loop?.onText === 'function') {
+      try {
+        const event = await voice.loop.onText(value, {
+          requireWake: false,
+          confirmMs: 180000,
+        });
+        return event?.receipt || event || null;
+      } catch (error) {
+        // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+        receipt.textContent = `Error: ${error?.message || error}`;
+        return null;
+      }
+    }
     let result;
     try {
       result = await router.handle(value, { agentStamp });

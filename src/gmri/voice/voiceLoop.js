@@ -63,12 +63,14 @@ export function createVoiceLoop({
     }
   }
 
-  async function onText(text) {
+  async function onText(text, opts = {}) {
     const heard = String(text || '').trim();
     if (!heard) return { type: 'empty' };
+    const mustWake = opts.requireWake ?? requireWake;
+    const windowMs = opts.confirmMs ?? confirmMs;
     onEvent({ type: 'heard', text: heard });
 
-    if (pending && now() - pending.at > confirmMs) {
+    if (pending && now() - pending.at > windowMs) {
       pending = null;
       onEvent({ type: 'expired' });
     }
@@ -95,12 +97,12 @@ export function createVoiceLoop({
         await say('Cancelled.');
         return { type: 'cancelled' };
       }
-      if (!hasWakeWord(heard)) {
+      if (mustWake && !hasWakeWord(heard)) {
         // i18n-ignore: spoken GMRI Atlas prototype text (flag-gated), English until translated
         await say('Say yes or no.');
         return { type: 'awaiting_confirmation' };
       }
-      pending = null; // a fresh wake-word command replaces the pending one
+      pending = null; // a fresh command replaces the pending one
     }
 
     if (enrolling) {
@@ -114,7 +116,7 @@ export function createVoiceLoop({
       await say('Please speak the phrase.');
       return { type: 'enroll_need_audio' };
     }
-    if (requireWake && !hasWakeWord(heard)) {
+    if (mustWake && !hasWakeWord(heard)) {
       onEvent({ type: 'ignored', text: heard });
       return { type: 'ignored' };
     }
@@ -217,7 +219,7 @@ export function createVoiceLoop({
       });
       return busy;
     },
-    onText: (text) => (busy = busy.then(() => onText(text))),
+    onText: (text, opts) => (busy = busy.then(() => onText(text, opts))),
     get pending() {
       return pending ? { utterance: pending.utterance, at: pending.at } : null;
     },

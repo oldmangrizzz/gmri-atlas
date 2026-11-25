@@ -3,6 +3,10 @@ import { bindChatPreferences } from './chatPreferences.js';
 import { readStoredCloudVoiceAuthMode } from './cloudVoiceAuth.js';
 import { isStoppable } from './session.js';
 import { t } from '../i18n/index.js';
+import {
+  runLocalTypedCommand,
+  shouldUseLocalTextPipeline,
+} from '../gmri/localText.js';
 
 /**
  * The typed chat's owner on the voice control presenter. The existing session
@@ -289,6 +293,42 @@ export function bindChatControl({ ui, session, onOpen, dataManager }) {
     replies.clear();
     latestReply = undefined;
     sync();
+    if (shouldUseLocalTextPipeline()) {
+      connecting = false;
+      setStatus(() => t('Thinking…'));
+      preview(t('Thinking…'));
+      message('user', text);
+      attachments.clear();
+      if (draft === sent) setDraft('');
+      preferences.remember(text);
+      try {
+        const event = await runLocalTypedCommand(command);
+        if (attempt !== revision || disposed) return;
+        const say =
+          event.say ||
+          event.text ||
+          (event.type === 'cancelled' ? t('Cancelled.') : '');
+        if (say) message('assistant', say);
+        setStatus(say);
+        preview(say);
+      } catch (error) {
+        if (attempt !== revision || disposed) return;
+        const fail = error?.message || String(error);
+        // Never surface a provider-key error from this path.
+        if (!/OPENAI_API_KEY|GEMINI|Provider Settings/i.test(fail)) {
+          setStatus(fail);
+          preview(fail);
+          message('assistant', fail);
+        } else {
+          const fallback = t('I could not run that as a local command.');
+          setStatus(fallback);
+          preview(fallback);
+        }
+      }
+      busy = false;
+      sync();
+      return;
+    }
     setStatus(() => t('Connecting…'));
     preview(t('Connecting…'));
     try {
@@ -316,6 +356,30 @@ export function bindChatControl({ ui, session, onOpen, dataManager }) {
       if (attempt !== revision || disposed) return;
       session.stop();
       if (disposed) return;
+      const fail = error?.message || String(error);
+      if (/OPENAI_API_KEY|GEMINI|API_KEY_MISSING|Provider Settings/i.test(fail)) {
+        connecting = false;
+        message('user', text);
+        attachments.clear();
+        if (draft === sent) setDraft('');
+        preferences.remember(text);
+        try {
+          const event = await runLocalTypedCommand(command);
+          if (attempt !== revision || disposed) return;
+          const say = event.say || event.text || '';
+          if (say) message('assistant', say);
+          setStatus(say);
+          preview(say);
+        } catch (localError) {
+          if (attempt !== revision || disposed) return;
+          const fallback = t('I could not run that as a local command.');
+          setStatus(fallback);
+          preview(fallback);
+        }
+        busy = false;
+        sync();
+        return;
+      }
       setStatus(error.message);
       preview(error.message);
       busy = false;
@@ -375,7 +439,8 @@ export function bindChatControl({ ui, session, onOpen, dataManager }) {
     ui.on('chat-prompt', (text) => {
       setDraft(text);
       preferences.render();
-      void ui.focus(['chatInput']);
+      if (shouldUseLocalTextPipeline()) void submit();
+      else void ui.focus(['chatInput']);
     }),
     ui.on('chat-suggestion', (text) => {
       setDraft(text);

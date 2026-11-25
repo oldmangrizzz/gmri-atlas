@@ -3,7 +3,7 @@
   "name": "Atlas",
   "short_name": "Atlas",
   "description": "Hey Atlas voice on the phone: push-to-talk on the phone mic, spoken replies as media to paired hearing aids.",
-  "start_url": "/?gmri=atlas&gmri_voice=local",
+  "start_url": "/?gmri=atlas&gmri_voice=local&gmri_laya=/api/gmri",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",

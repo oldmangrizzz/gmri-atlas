@@ -25,23 +25,36 @@ function memoryStorage() {
   };
 }
 
-test('flags default off: no URL, no storage -> upstream behaviour', () => {
-  assert.deepEqual(readGmriFeatures({ search: '', storage: memoryStorage() }), {
-    atlas: false,
+test('Atlas defaults on and sticks local voice + Laya on a bare URL', () => {
+  const s = memoryStorage();
+  assert.deepEqual(readGmriFeatures({ search: '', storage: s }), {
+    atlas: true,
     intel: false,
   });
+  assert.equal(s.getItem('gmri.atlas'), '1');
+  assert.equal(s.getItem('gmri.voice.asr'), '/api/gmri');
+  assert.equal(s.getItem('gmri.voice.tts'), '/api/gmri');
+  assert.equal(s.getItem('gmri.voice.route'), '/api/gmri');
+  assert.equal(s.getItem('gmri.voice.laya'), '/api/gmri');
   assert.deepEqual(readGmriFeatures({ search: '', storage: null }), {
-    atlas: false,
+    atlas: true,
     intel: false,
   });
 });
 
 test('?gmri=atlas is sticky, ?gmri=off clears; intel needs atlas', () => {
-  const s = memoryStorage();
+  const off = memoryStorage();
+  off.setItem('gmri.atlas', '0');
   assert.equal(
-    readGmriFeatures({ search: '?intel=1', storage: s }).intel,
+    readGmriFeatures({ search: '?intel=1', storage: off }).intel,
     false,
   );
+  const s = memoryStorage();
+  assert.deepEqual(readGmriFeatures({ search: '?gmri=atlas', storage: s }), {
+    atlas: true,
+    intel: false,
+  });
+  readGmriFeatures({ search: '?intel=1', storage: s });
   assert.deepEqual(readGmriFeatures({ search: '?gmri=atlas', storage: s }), {
     atlas: true,
     intel: true,

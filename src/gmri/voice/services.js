@@ -32,7 +32,7 @@ export function readVoiceConfig({ search, storage } = {}) {
   for (const k of KEYS) {
     const key = `gmri.voice.${k}`;
     let v = params.get(`gmri_${k}`);
-    if (!v && voice === 'local' && k !== 'laya') v = '/api/gmri';
+    if (!v && voice === 'local') v = '/api/gmri';
     if (!v && voice === 'off') v = 'off';
     try {
       if (v === 'off') store?.removeItem(key);

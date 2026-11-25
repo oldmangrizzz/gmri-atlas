@@ -29,6 +29,46 @@ def _phon(s):
         " " + " ".join(w for w in _norm(s).split() if w.isdigit())
 
 
+
+# US state / country suffixes, including Texas. Stripped so a wrong (or
+# correct) state after a comma still snaps inside the DFW gazetteer:
+# "Fort Worth, Maine" and "Fort Worth, TX" both become "Fort Worth".
+_STATE_SUFFIXES = {
+    "alabama", "al", "alaska", "ak", "arizona", "az", "arkansas", "ar",
+    "california", "ca", "colorado", "co", "connecticut", "ct", "delaware", "de",
+    "florida", "fl", "georgia", "ga", "hawaii", "hi", "idaho", "id",
+    "illinois", "il", "indiana", "in", "iowa", "ia", "kansas", "ks",
+    "kentucky", "ky", "louisiana", "la", "maine", "me", "maryland", "md",
+    "massachusetts", "ma", "michigan", "mi", "minnesota", "mn",
+    "mississippi", "ms", "missouri", "mo", "montana", "mt", "nebraska", "ne",
+    "nevada", "nv", "new hampshire", "nh", "new jersey", "nj", "new mexico", "nm",
+    "new york", "ny", "north carolina", "nc", "north dakota", "nd", "ohio", "oh",
+    "oklahoma", "ok", "oregon", "or", "pennsylvania", "pa", "rhode island", "ri",
+    "south carolina", "sc", "south dakota", "sd", "tennessee", "tn",
+    "texas", "tx", "utah", "ut", "vermont", "vt", "virginia", "va",
+    "washington", "wa", "west virginia", "wv", "wisconsin", "wi", "wyoming", "wy",
+    "district of columbia", "dc", "washington dc",
+    "united states", "usa", "us",
+}
+
+
+def place_query_variants(text):
+    raw = (text or "").strip()
+    out = []
+    def add(v):
+        v = (v or "").strip()
+        if v and v not in out:
+            out.append(v)
+    add(raw)
+    if "," in raw:
+        add(raw.rsplit(",", 1)[0])
+    parts = _norm(raw).split()
+    for k in (1, 2, 3):
+        if len(parts) > k and " ".join(parts[-k:]) in _STATE_SUFFIXES:
+            add(" ".join(parts[:-k]))
+    return out
+
+
 def _apply_overrides(entries, override_path):
     path = Path(override_path)
     if not path.is_file():
@@ -68,7 +108,7 @@ class Gazetteer:
             if cur is None or e["w"] > cur[1]["w"]:
                 self.exact[n] = (label, e)
 
-    def snap(self, text, threshold=86.0, limit=3):
+    def _snap_one(self, text, threshold=86.0, limit=3):
         q = _norm(text)
         if not q:
             return None
@@ -92,6 +132,18 @@ class Gazetteer:
         out = self._hit(top[1], top[2], round(top[0], 1), "fuzzy")
         out["alternatives"] = [{"name": b[1], "county": b[2]["county"], "score": round(b[0], 1)} for b in best[1:limit]]
         return out
+
+    def snap(self, text, threshold=86.0, limit=3):
+        fuzzy = None
+        for variant in place_query_variants(text):
+            hit = self._snap_one(variant, threshold=threshold, limit=limit)
+            if not hit:
+                continue
+            if hit.get("how") == "exact":
+                return hit
+            if fuzzy is None or hit.get("score", 0) > fuzzy.get("score", 0):
+                fuzzy = hit
+        return fuzzy
 
     @staticmethod
     def _hit(label, e, score, how):

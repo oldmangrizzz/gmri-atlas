@@ -298,3 +298,42 @@ test("take me to Cook Children's uses GPS origin, snaps the main campus, and kee
   assert.equal(r.guidance.shape.length, 3);
   assert.equal(ran[0][0], 'annotate_map');
 });
+
+test('snap strips a wrong state suffix before looking up the place', async () => {
+  const seen = [];
+  const router = createCommandRouter({
+    runAction: async () => ({}),
+    getLocation: async () => ({ lat: 32.542, lon: -97.321, source: 'gps' }),
+    snapPlace: async (q) => {
+      seen.push(q);
+      if (/^fort worth$/i.test(String(q).trim())) {
+        return { canonical: 'Fort Worth', lat: 32.7555, lon: -97.3308 };
+      }
+      return null;
+    },
+    routePlanner: {
+      route: async (q) => {
+        assert.equal(q.to.name, 'Fort Worth');
+        return {
+          status: 'ok',
+          say: 'Route your location to Fort Worth: 20 kilometers.',
+          chosen: {
+            shape: [
+              { lat: 32.542, lon: -97.321 },
+              { lat: 32.7555, lon: -97.3308 },
+            ],
+            km: 20,
+            minutes: 25,
+          },
+          ledger: { rulesApplied: [], closures: { inForce: 0, unlocated: 0 } },
+        };
+      },
+    },
+  });
+  const p = await router.plan('Take me to Fort Worth, Maine');
+  assert.equal(p.parsed.ok, true);
+  assert.equal(p.parsed.action, 'annotate_map');
+  assert.match(p.readBack, /Fort Worth/);
+  assert.ok(seen.includes('Fort Worth, Maine'));
+  assert.ok(seen.some((q) => /^fort worth$/i.test(String(q).trim())));
+});

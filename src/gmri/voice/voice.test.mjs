@@ -169,6 +169,25 @@ test('voice loop: wake word required, read back, yes runs, no cancels, nothing r
   assert.deepEqual(router.ran, ['Haslet']);
 });
 
+
+test('typed onText skips the wake word, confirms, and a new command replaces pending', async () => {
+  const said = [];
+  const router = fakeRouter();
+  const loop = createVoiceLoop({
+    transcribe: async () => ({}),
+    router,
+    speak: async (s) => said.push(s),
+  });
+  const opts = { requireWake: false, confirmMs: 180000 };
+  assert.equal((await loop.onText('show me Dallas', opts)).type, 'readback');
+  assert.equal(said.at(-1), 'Show Dallas. Confirm?');
+  assert.deepEqual(router.ran, []);
+  assert.equal((await loop.onText('show me Haslet', opts)).type, 'readback');
+  assert.equal(said.at(-1), 'Show Haslet. Confirm?');
+  assert.equal((await loop.onText('yes', opts)).type, 'done');
+  assert.deepEqual(router.ran, ['Haslet']);
+});
+
 test('confirm window opens after a long read-back finishes speaking', async () => {
   let t = 0;
   const router = fakeRouter();
@@ -225,7 +244,7 @@ test('voice config: off by default, sticky when set, "off" clears', () => {
   const local = readVoiceConfig({ search: '?gmri_voice=local', storage });
   assert.deepEqual(
     [local.asr, local.tts, local.route, local.laya],
-    ['/api/gmri', '/api/gmri', '/api/gmri', null],
+    ['/api/gmri', '/api/gmri', '/api/gmri', '/api/gmri'],
   );
   assert.equal(
     readVoiceConfig({ search: '?gmri_voice=off', storage }).asr,

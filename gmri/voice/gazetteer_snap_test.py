@@ -33,6 +33,18 @@ class CookChildrensSnap(unittest.TestCase):
         lane = self.g.snap("Cooks Lane")
         self.assertEqual(lane["canonical"], "Cooks Lane")
 
+    def test_wrong_state_suffix_still_snaps_dfw(self):
+        fw = self.g.snap("Fort Worth, Maine")
+        self.assertIsNotNone(fw)
+        self.assertEqual(fw["canonical"], "Fort Worth")
+        cook = self.g.snap("Cook children's Fort Worth, Maine")
+        self.assertIsNotNone(cook)
+        self.assertEqual(cook["canonical"], "Cook Children's Medical Center")
+        self.assertAlmostEqual(cook["lat"], 32.73648, places=4)
+        # A correct TX suffix is also stripped and still snaps.
+        tx = self.g.snap("Fort Worth, TX")
+        self.assertEqual(tx["canonical"], "Fort Worth")
+
 
 if __name__ == "__main__":
     unittest.main()

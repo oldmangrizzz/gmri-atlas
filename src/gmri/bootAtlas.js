@@ -1,7 +1,8 @@
 /**
  * Atlas mode boot glue. main.js calls `atlasOmitViews()` before the
- * application is built and `mountAtlas(application)` after it starts. With the
- * flag off both are no-ops, so upstream behaviour is unchanged.
+ * application is built and `mountAtlas(application)` after it starts. View
+ * omission is a no-op when Atlas is off. The local command pipeline still
+ * mounts (headless) so typed chat never depends on OpenAI or Gemini keys.
  * @module gmri/bootAtlas
  */
 
@@ -26,7 +27,6 @@ export function atlasOmitViews() {
 
 /** Mount the Atlas shell over a started application. Never throws. */
 export async function mountAtlas(application, options = {}) {
-  if (!current().atlas) return null;
   try {
     return await mountAtlasShell(application, options);
   } catch (error) {
@@ -57,7 +57,7 @@ async function mountAtlasShell(
     import('./voice/bootVoice.js'),
     import('./atlas.css'),
   ]);
-  installAtlasPhoneManifest(doc);
+  if (f.atlas) installAtlasPhoneManifest(doc);
   const voiceSetup = voiceKit.setupVoice({ doc });
   const voiceCommands = application.getComponents?.().tools?.voiceCommands;
   if (typeof voiceCommands?.runner !== 'function') {
@@ -87,6 +87,11 @@ async function mountAtlasShell(
       if (receipts.length > 50) receipts.shift();
     },
   });
+  if (!f.atlas) {
+    voiceCtl = voiceSetup.voiceControl(router, () => {});
+    globalThis.__gmriAtlas = { shell: null, router, receipts, voice: voiceCtl };
+    return { router, voice: voiceCtl, headless: true };
+  }
   const shell = createAtlasShell({
     doc,
     router,

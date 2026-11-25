@@ -16,6 +16,7 @@
  */
 
 import { normalizeCasedUtterance, parseCommand } from './commandGrammar.js';
+import { placeQueryVariants } from './placeQualifiers.js';
 import { hasCoordinates } from './currentLocation.js';
 import { decimate } from './routing/geo.js';
 
@@ -58,7 +59,14 @@ export function createCommandRouter({
   async function snap(text) {
     if (!snapPlace || !text) return null;
     try {
-      return await snapPlace(text);
+      let fuzzy = null;
+      for (const variant of placeQueryVariants(text)) {
+        const hit = await snapPlace(variant);
+        if (!hit) continue;
+        if (hit.how === 'exact' || hit.score === 100) return hit;
+        if (!fuzzy || (hit.score || 0) > (fuzzy.score || 0)) fuzzy = hit;
+      }
+      return fuzzy;
     } catch {
       return null; // snapping is optional; the heard text stands
     }
