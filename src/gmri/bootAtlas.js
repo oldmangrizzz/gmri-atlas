@@ -1,0 +1,76 @@
+/**
+ * Atlas mode boot glue. main.js calls `atlasOmitViews()` before the
+ * application is built and `mountAtlas(application)` after it starts. With the
+ * flag off both are no-ops, so upstream behaviour is unchanged.
+ * @module gmri/bootAtlas
+ */
+
+import { readGmriFeatures, setIntelMode } from './features.js';
+import { ATLAS_OMIT_VIEWS } from './atlasLayout.js';
+
+let features;
+const current = () => (features ||= readGmriFeatures());
+
+/** Views to leave out of the page: none unless Atlas mode is on (and Intel off). */
+export function atlasOmitViews() {
+  const f = current();
+  if (!f.atlas || f.intel) return [];
+  // Dev-only hook for boot-testing other omission sets (scripts/gmri probe).
+  const override = import.meta.env?.DEV
+    ? globalThis.__GMRI_OMIT_OVERRIDE
+    : null;
+  return Array.isArray(override) ? [...override] : [...ATLAS_OMIT_VIEWS];
+}
+
+/** Mount the Atlas shell over a started application. Never throws. */
+export async function mountAtlas(application, options = {}) {
+  if (!current().atlas) return null;
+  try {
+    return await mountAtlasShell(application, options);
+  } catch (error) {
+    console.error(
+      '[GMRI] Atlas mode failed to mount; GEV continues without it.',
+      error,
+    );
+    return null;
+  }
+}
+
+async function mountAtlasShell(
+  application,
+  { doc = globalThis.document } = {},
+) {
+  const f = current();
+  const [{ createAtlasShell }, { createCommandRouter }] = await Promise.all([
+    import('./atlasShell.js'),
+    import('./commandRouter.js'),
+    import('./atlas.css'),
+  ]);
+  const voiceCommands = application.getComponents?.().tools?.voiceCommands;
+  if (typeof voiceCommands?.runner !== 'function') {
+    console.warn('[GMRI] Atlas mode: no GEV action runner; shell not mounted.');
+    return null;
+  }
+  const runAction = (name, args, options = {}) =>
+    voiceCommands.runner(name, args, options);
+  const receipts = [];
+  const router = createCommandRouter({
+    runAction,
+    audit: (r) => {
+      receipts.push(r);
+      if (receipts.length > 50) receipts.shift();
+    },
+  });
+  const shell = createAtlasShell({
+    doc,
+    router,
+    runAction,
+    features: f,
+    onIntelToggle: (on) => {
+      setIntelMode(on);
+      globalThis.location?.reload();
+    },
+  });
+  globalThis.__gmriAtlas = { shell, router, receipts };
+  return shell;
+}

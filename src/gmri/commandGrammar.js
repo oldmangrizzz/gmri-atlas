@@ -16,21 +16,37 @@
 
 import { voiceLayerAliasMap } from '../voice/layerManifest.js';
 
+// Wake words, including how local ASR (Parakeet int8, box spike 2026-11-24)
+// actually heard "GEV": "Jev". Also "Atlas" and "God's Eye".
 const WAKE =
-  /^(?:(?:hey|ok|okay)\s+)?(?:gev|g\.e\.v\.|atlas|god'?s eye)\b[\s,:]*/i;
+  /^(?:(?:hey|ok|okay|hi)\s+)?(?:gev|g\.?\s?e\.?\s?v\.?|jev|jeb|chev|gav|atlas|god'?s eye)\b[\s,:.!]*/i;
+
+// Command verbs ASR mis-hears at the start of an utterance, from the same
+// spike: "route" -> "rou", "track" -> "truck". Only the first word is fixed.
+const ASR_VERB_FIXES = [
+  [/^(?:rou|root|rout|raut|rute)\b/i, 'route'],
+  [/^truck\b/i, 'track'],
+];
+/^(?:(?:hey|ok|okay)\s+)?(?:gev|g\.e\.v\.|atlas|god'?s eye)\b[\s,:]*/i;
 const POLITE =
   /\b(?:please|could you|can you|would you|for me|real quick|now)\b/gi;
 
 /** Lower-case, strip wake word, courtesy words and trailing punctuation. */
 export function normalizeUtterance(text) {
-  return String(text ?? '')
+  return normalizeCased(text).toLowerCase();
+}
+
+/** The same normalization, keeping the speaker's casing for place names. */
+function normalizeCased(text) {
+  let out = String(text ?? '')
     .trim()
     .replace(WAKE, '')
     .replace(POLITE, ' ')
     .replace(/[.!?]+$/g, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+    .trim();
+  for (const [re, verb] of ASR_VERB_FIXES) out = out.replace(re, verb);
+  return out;
 }
 
 const MODE_WORDS = [
@@ -104,7 +120,16 @@ const ok = (rule, action, args = {}) => ({
  *   | {ok:false,kind:'no_match',text:string}}
  */
 export function parseCommand(input) {
-  const text = normalizeUtterance(input);
+  const cased = normalizeCased(input);
+  const text = cased.toLowerCase();
+  // Slots are matched in lower case but returned with the speaker's casing.
+  const keep = (slot) => {
+    if (!slot) return slot;
+    const at = text.lastIndexOf(slot);
+    return at < 0 || cased.length !== text.length
+      ? slot
+      : cased.slice(at, at + slot.length);
+  };
   if (!text) return { ok: false, kind: 'no_match', text };
   let m;
 
@@ -150,7 +175,11 @@ export function parseCommand(input) {
     if (fromTo)
       return ok('route_from_to', 'annotate_map', {
         annotations: [
-          { type: 'route', target: fromTo[1], toTarget: fromTo[2], mode },
+          {
+            type: 'route',
+            points: [{ target: keep(fromTo[1]) }, { target: keep(fromTo[2]) }],
+            mode,
+          },
         ],
       });
     const toOnly = rest.match(/^(?:to|towards?) (.+)$/);
@@ -160,7 +189,7 @@ export function parseCommand(input) {
         kind: 'clarify',
         rule: 'route_to',
         need: 'origin',
-        partial: { toTarget: toOnly[1], mode },
+        partial: { toTarget: keep(toOnly[1]), mode },
       };
     if (/^(?:this|that|it|here|there)?$/.test(rest))
       return {
@@ -180,10 +209,10 @@ export function parseCommand(input) {
   )
     return ok('nearest_aircraft', 'select_nearest_aircraft', {
       layerId: m[1] ? 'military' : 'flights',
-      ...(m[2] ? { locationQuery: m[2] } : {}),
+      ...(m[2] ? { locationQuery: keep(m[2]) } : {}),
     });
   if ((m = text.match(/^(?:track|follow|lock on(?: to)?) (.+)$/)))
-    return ok('track', 'track_entity', { query: m[1] });
+    return ok('track', 'track_entity', { query: keep(m[1]) });
 
   // --- street level ---------------------------------------------------------
   if (
@@ -191,7 +220,11 @@ export function parseCommand(input) {
       /^(?:show (?:me )?)?street (?:level|view)(?: (?:at|of|in|for) (.+))?$/,
     ))
   )
-    return ok('street_level', 'show_street_level', m[1] ? { query: m[1] } : {});
+    return ok(
+      'street_level',
+      'show_street_level',
+      m[1] ? { query: keep(m[1]) } : {},
+    );
 
   // --- layers on / off ------------------------------------------------------
   if ((m = text.match(/^(?:hide|turn off|disable|remove|kill|drop) (.+)$/))) {
@@ -229,7 +262,7 @@ export function parseCommand(input) {
     // "show me X" where X is not a layer is a place.
     if (/^(?:show|display)/.test(text))
       return ok('show_place', 'fly_to_location', {
-        query: phrase,
+        query: keep(phrase),
         viewMode: 'close',
       });
   }
@@ -248,7 +281,10 @@ export function parseCommand(input) {
       /^(?:fly (?:me )?to|go to|take me to|jump to|zoom (?:in )?(?:to|on)|center on|find|where is|locate) (.+)$/,
     ))
   )
-    return ok('goto', 'fly_to_location', { query: m[1], viewMode: 'close' });
+    return ok('goto', 'fly_to_location', {
+      query: keep(m[1]),
+      viewMode: 'close',
+    });
 
   // --- explanation: the only path that may reach a language model ------------
   if (

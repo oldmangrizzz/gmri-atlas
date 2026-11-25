@@ -1,0 +1,317 @@
+/**
+ * Atlas mode shell: situational awareness + satnav chrome over the GEV map.
+ *
+ *   top    — next turn / route summary / ETA / priority strip
+ *   left   — grouped layer presets (collapsed drawer)
+ *   right  — hazards on route (collapsed panel)
+ *   bottom — voice bar (text input feeding the deterministic grammar today;
+ *            local ASR transcripts later) and the last receipt
+ *   corner — Intel mode toggle (full upstream interface)
+ *
+ * Every map change goes through the command router / GEV action runner, the
+ * same path a voice command or a team member's call takes. The shell keeps no
+ * memory beyond what is on screen.
+ * @module gmri/atlasShell
+ */
+
+import {
+  HAZARD_LAYERS,
+  LAYER_PRESETS,
+  PRIORITIES,
+  extractRouteSummary,
+  formatRouteSummary,
+  presetLayerIds,
+} from './atlasLayout.js';
+
+function el(doc, tag, attrs = {}, text) {
+  const node = doc.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === false || value == null) continue;
+    node.setAttribute(key, value === true ? '' : String(value));
+  }
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function collapsible(doc, { id, title, side }) {
+  const panel = el(doc, 'section', {
+    id,
+    class: `gmri-panel gmri-panel-${side}`,
+    'data-collapsed': 'true',
+  });
+  const toggle = el(
+    doc,
+    'button',
+    {
+      type: 'button',
+      class: 'gmri-panel-toggle',
+      'aria-expanded': 'false',
+      'aria-controls': `${id}-body`,
+    },
+    title,
+  );
+  const body = el(doc, 'div', {
+    id: `${id}-body`,
+    class: 'gmri-panel-body',
+    hidden: true,
+  });
+  toggle.addEventListener('click', () => {
+    const open = body.hidden;
+    body.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    panel.setAttribute('data-collapsed', String(!open));
+  });
+  panel.append(toggle, body);
+  return { panel, body, toggle };
+}
+
+/**
+ * @param {object} options
+ * @param {Document} options.doc
+ * @param {{handle:(text:string,o?:object)=>Promise<object>}} options.router
+ * @param {(name:string,args:object,o?:object)=>Promise<object>} options.runAction
+ * @param {{intel:boolean}} [options.features]
+ * @param {(on:boolean)=>void} [options.onIntelToggle]
+ * @param {string} [options.agentStamp] stamp for operator commands
+ * @param {()=>number} [options.now]
+ */
+export function createAtlasShell({
+  doc = globalThis.document,
+  router,
+  runAction,
+  features = { intel: false },
+  onIntelToggle = () => {},
+  agentStamp = 'operator',
+  now = () => Date.now(),
+} = {}) {
+  const root = el(doc, 'div', {
+    id: 'gmri-atlas',
+    class: 'gmri-atlas',
+    'data-intel': String(Boolean(features.intel)),
+  });
+  const enabled = new Set();
+  let route = null;
+  let priority = 'ROUTINE';
+
+  // --- top strip -------------------------------------------------------------
+  const strip = el(doc, 'header', {
+    class: 'gmri-strip',
+    role: 'status',
+    'aria-live': 'polite',
+  });
+  const nextTurn = el(
+    doc,
+    'span',
+    { class: 'gmri-next', 'data-field': 'next' },
+    'No route',
+  );
+  const summary = el(
+    doc,
+    'span',
+    { class: 'gmri-summary', 'data-field': 'summary' },
+    '',
+  );
+  const eta = el(doc, 'span', { class: 'gmri-eta', 'data-field': 'eta' }, '');
+  const prio = el(
+    doc,
+    'span',
+    {
+      class: 'gmri-priority',
+      'data-field': 'priority',
+      'data-level': priority,
+    },
+    priority,
+  );
+  const intelBtn = el(
+    doc,
+    'button',
+    {
+      type: 'button',
+      class: 'gmri-intel-toggle',
+      'aria-pressed': String(Boolean(features.intel)),
+    },
+    features.intel ? 'Atlas' : 'Intel',
+  );
+  intelBtn.addEventListener('click', () => onIntelToggle(!features.intel));
+  strip.append(nextTurn, summary, eta, prio, intelBtn);
+
+  // --- left: layer presets ----------------------------------------------------
+  const layers = collapsible(doc, {
+    id: 'gmri-layers',
+    // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+    title: 'Layers',
+    side: 'left',
+  });
+  for (const preset of LAYER_PRESETS) {
+    const ids = presetLayerIds(preset);
+    if (!ids.length) continue;
+    const btn = el(
+      doc,
+      'button',
+      {
+        type: 'button',
+        class: 'gmri-preset',
+        'data-preset': preset.id,
+        'aria-pressed': 'false',
+        title: ids.join(', '),
+      },
+      preset.label,
+    );
+    btn.addEventListener('click', async () => {
+      const on = btn.getAttribute('aria-pressed') !== 'true';
+      btn.setAttribute('aria-pressed', String(on));
+      for (const layerId of ids) {
+        try {
+          const result = await runAction(
+            'set_layer_visibility',
+            { layerId, enabled: on },
+            { agentStamp },
+          );
+          if (result?.ok !== false)
+            on ? enabled.add(layerId) : enabled.delete(layerId);
+        } catch {
+          /* One layer's failure does not stop the preset. */
+        }
+      }
+      renderHazards();
+    });
+    layers.body.append(btn);
+  }
+
+  // --- right: hazards on route -------------------------------------------------
+  const hazards = collapsible(doc, {
+    id: 'gmri-hazards',
+    // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+    title: 'Hazards',
+    side: 'right',
+  });
+  const hazardList = el(doc, 'ul', { class: 'gmri-hazard-list' });
+  hazards.body.append(hazardList);
+  function renderHazards() {
+    hazardList.replaceChildren();
+    const active = HAZARD_LAYERS.filter((id) => enabled.has(id));
+    if (!route)
+      hazardList.append(
+        el(doc, 'li', { class: 'gmri-muted' }, 'No active route.'),
+      );
+    if (!active.length) {
+      hazardList.append(
+        el(
+          doc,
+          'li',
+          { class: 'gmri-muted' },
+          'No hazard layers on. Turn on Responder, or say "show fires".',
+        ),
+      );
+    } else {
+      for (const id of active)
+        hazardList.append(
+          el(doc, 'li', { 'data-layer': id }, `${id}: watching`),
+        );
+    }
+    // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+    hazards.toggle.textContent = active.length
+      ? `Hazards (${active.length})`
+      : 'Hazards';
+  }
+
+  // --- bottom: voice bar --------------------------------------------------------
+  const bar = el(doc, 'form', { class: 'gmri-voicebar', autocomplete: 'off' });
+  const input = el(doc, 'input', {
+    type: 'text',
+    class: 'gmri-command',
+    name: 'command',
+    placeholder:
+      // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+      'Say or type: show me Fort Worth · route from A to B · show fires',
+    'aria-label': 'Command',
+  });
+  const send = el(doc, 'button', { type: 'submit', class: 'gmri-send' }, 'Go');
+  const receipt = el(
+    doc,
+    'output',
+    { class: 'gmri-receipt', 'aria-live': 'polite' },
+    '',
+  );
+  bar.append(input, send, receipt);
+  bar.addEventListener('submit', (event) => {
+    event.preventDefault();
+    submit(input.value);
+  });
+
+  async function submit(text) {
+    const value = String(text ?? '').trim();
+    if (!value) return null;
+    receipt.textContent = '…';
+    let result;
+    try {
+      result = await router.handle(value, { agentStamp });
+    } catch (error) {
+      // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+      receipt.textContent = `Error: ${error?.message || error}`;
+      return null;
+    }
+    receipt.textContent = result.say || describe(result);
+    receipt.setAttribute('data-status', result.status);
+    if (result.status === 'done') {
+      input.value = '';
+      if (result.action === 'set_layer_visibility') {
+        result.args.enabled
+          ? enabled.add(result.args.layerId)
+          : enabled.delete(result.args.layerId);
+        renderHazards();
+      }
+      if (result.action === 'clear_annotations') setRoute(null);
+      const found =
+        result.action === 'annotate_map'
+          ? extractRouteSummary(result.result)
+          : null;
+      if (found) setRoute(found);
+    }
+    return result;
+  }
+
+  function describe(result) {
+    if (result.status === 'done') return `${result.action} ✓`;
+    if (result.status === 'no_match')
+      return "Not a command I know. Try 'show me …' or 'route from … to …'.";
+    return result.status;
+  }
+
+  function setRoute(next) {
+    route = next;
+    const { line, eta: when } = formatRouteSummary(route, now());
+    summary.textContent = route ? line : '';
+    // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+    nextTurn.textContent = route ? 'Follow route' : 'No route';
+    // i18n-ignore: GMRI Atlas prototype (flag-gated), English until translated
+    eta.textContent = when ? `ETA ${when}` : '';
+    renderHazards();
+  }
+
+  function setPriority(level) {
+    if (!PRIORITIES.includes(level)) return false;
+    priority = level;
+    prio.textContent = level;
+    prio.setAttribute('data-level', level);
+    return true;
+  }
+
+  root.append(strip, layers.panel, hazards.panel, bar);
+  doc.body.append(root);
+  doc.body.classList.add('gmri-atlas-mode');
+  if (features.intel) doc.body.classList.add('gmri-atlas-intel');
+  renderHazards();
+
+  return {
+    root,
+    submit,
+    setRoute,
+    setPriority,
+    getState: () => ({ route, priority, enabledLayers: [...enabled] }),
+    destroy() {
+      root.remove();
+      doc.body.classList.remove('gmri-atlas-mode', 'gmri-atlas-intel');
+    },
+  };
+}

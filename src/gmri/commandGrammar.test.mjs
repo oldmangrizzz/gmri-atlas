@@ -27,7 +27,7 @@ test('normalize strips wake word and courtesy', () => {
 test('show me a place flies there', () => {
   const r = act('show me Fort Worth');
   assert.equal(r.action, 'fly_to_location');
-  assert.deepEqual(r.args, { query: 'fort worth', viewMode: 'close' });
+  assert.deepEqual(r.args, { query: 'Fort Worth', viewMode: 'close' });
 });
 
 test('show/hide layers resolve through the GEV voice manifest', () => {
@@ -51,8 +51,7 @@ test('routes map to annotate_map route with mode', () => {
   assert.equal(r.action, 'annotate_map');
   assert.deepEqual(r.args.annotations[0], {
     type: 'route',
-    target: 'fort worth',
-    toTarget: 'dallas',
+    points: [{ target: 'Fort Worth' }, { target: 'Dallas' }],
     mode: 'driving',
   });
   assert.equal(
@@ -74,12 +73,13 @@ test('camera and tracking verbs', () => {
     amount: 'medium',
   });
   assert.equal(act('track N123AB').action, 'track_entity');
+  assert.equal(act('Hey GEV, please track N123AB.').args.query, 'N123AB');
   assert.equal(act('stop tracking').action, 'stop_tracking');
   assert.equal(act('nearest military aircraft').args.layerId, 'military');
   assert.equal(act('clear the map').action, 'clear_annotations');
   assert.equal(act('whole globe').action, 'zoom_to_globe');
   assert.deepEqual(act('street view at Sundance Square').args, {
-    query: 'sundance square',
+    query: 'Sundance Square',
   });
 });
 
@@ -87,6 +87,18 @@ test('explanations are separated from commands; unknowns are not guessed', () =>
   assert.equal(parseCommand('explain this fire perimeter').kind, 'explain');
   assert.equal(parseCommand('banana phone').kind, 'no_match');
   assert.equal(parseCommand('turn on unicorns').kind, 'clarify');
+});
+
+test('route args validate against the GEV annotate_map schema shape', async () => {
+  const { GEV_ACTION_SCHEMAS } = await import('../voice/actionSchemas.js');
+  const schema = GEV_ACTION_SCHEMAS.find((x) => x.name === 'annotate_map');
+  const item = schema.parameters.properties.annotations.items.properties;
+  const ann = parseCommand('route from A to B walking').args.annotations[0];
+  for (const key of Object.keys(ann)) assert.ok(key in item, key);
+  for (const point of ann.points)
+    for (const key of Object.keys(point))
+      assert.ok(key in item.points.items.properties, key);
+  assert.ok(item.mode.enum.includes(ann.mode));
 });
 
 test('every grammar action exists in the GEV action schemas', async () => {
@@ -175,4 +187,22 @@ test('backends speak local wire formats (no vendor default)', async () => {
     confidence: 0.8,
   });
   assert.equal(seen[1].questions.intent.type, 'choice');
+});
+
+test('tolerates what local ASR actually heard (Parakeet spike, 2026-11-24)', () => {
+  assert.deepEqual(act('Hey Jev, show me Fort Worth.').args, {
+    query: 'Fort Worth',
+    viewMode: 'close',
+  });
+  const r = act('Rou from Sundon Square to Fort Worth Stockyards by car.');
+  assert.equal(r.action, 'annotate_map');
+  assert.deepEqual(r.args.annotations[0].points, [
+    { target: 'Sundon Square' },
+    { target: 'Fort Worth Stockyards' },
+  ]);
+  assert.deepEqual(act('Truck November 123 Alpha Bravo').args, {
+    query: 'November 123 Alpha Bravo',
+  });
+  // Only the first word is corrected: a place called "Root" stays a place.
+  assert.equal(act('show me Root Square').args.query, 'Root Square');
 });
