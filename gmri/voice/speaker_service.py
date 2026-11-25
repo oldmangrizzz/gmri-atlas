@@ -61,6 +61,11 @@ MODEL = Path(
     )
 )
 THRESHOLD = float(os.environ.get("GEV_SPEAKER_THRESHOLD", "0.54"))
+# Plain-cosine floor for legacy prints. The shared staging EnvironmentFile
+# also sets GEV_SPEAKER_THRESHOLD (0.54) and overrides unit Environment=, so
+# the s-norm limit has its own name.
+LEGACY_THRESHOLD = 0.54
+SNORM_THRESHOLD = float(os.environ.get("GEV_SPEAKER_SNORM_THRESHOLD", "-0.4176"))
 MAX_AUDIO_S = 60
 NUM_THREADS = int(os.environ.get("GEV_SPEAKER_THREADS", "2"))
 ENHANCE_URL = (os.environ.get("GEV_ENHANCE_URL") or "").rstrip("/")
@@ -71,7 +76,7 @@ COHORT_PATH = Path(
 )
 FUSION = (os.environ.get("GEV_SPEAKER_FUSION") or "weighted").lower()
 W_ENH = float(os.environ.get("GEV_SPEAKER_W_ENH") or "0.7")
-USE_SNORM = os.environ.get("GEV_SPEAKER_SNORM", "1").strip() not in (
+USE_SNORM = os.environ.get("GEV_SPEAKER_SNORM", "0").strip() not in (
     "0",
     "false",
     "off",
@@ -288,7 +293,8 @@ def handler(extractor: Extractor, beds, cohort):
                         "service": "gev-speaker",
                         "model": MODEL.name,
                         "dim": extractor.dim,
-                        "threshold": THRESHOLD,
+                        "threshold": LEGACY_THRESHOLD,
+                        "snorm_threshold": SNORM_THRESHOLD,
                         "enhance": bool(ENHANCE_URL),
                         "fusion": FUSION,
                         "w_enh": W_ENH,
@@ -329,7 +335,7 @@ def handler(extractor: Extractor, beds, cohort):
                     payload = dump_print(
                         emb,
                         method=FUSION,
-                        threshold=THRESHOLD,
+                        threshold=SNORM_THRESHOLD if (USE_SNORM and cohort) else LEGACY_THRESHOLD,
                         extra={
                             "enroll": kind,
                             "utterances": len(clips),
@@ -375,14 +381,9 @@ def handler(extractor: Extractor, beds, cohort):
                 # cosine; a new s-norm threshold would accept everyone.
                 use_snorm = bool(enrolled.get("snorm")) and USE_SNORM and bool(cohort)
                 method = enrolled.get("method") or (FUSION if use_snorm else "raw")
-                if enrolled.get("threshold") is not None and (
-                    use_snorm or enrolled.get("version", 1) >= 2
-                ):
-                    threshold = float(enrolled["threshold"])
-                elif use_snorm:
-                    threshold = THRESHOLD
-                else:
-                    threshold = 0.54
+                # The server owns the limit; a threshold carried in a print
+                # is informational and never lowers the bar.
+                threshold = SNORM_THRESHOLD if use_snorm else LEGACY_THRESHOLD
                 s_raw, s_enh, fused = score_against(
                     enrolled["embedding"], raw, enh, method=method, w_enh=W_ENH
                 )
@@ -425,7 +426,7 @@ def main():
     httpd = ThreadingHTTPServer((BIND, PORT), handler(extractor, beds, cohort))
     print(
         f"gev-speaker on {BIND}:{PORT} model={MODEL.name} dim={extractor.dim} "
-        f"threshold={THRESHOLD} enhance={bool(ENHANCE_URL)} fusion={FUSION} "
+        f"threshold={LEGACY_THRESHOLD} snorm_threshold={SNORM_THRESHOLD} enhance={bool(ENHANCE_URL)} fusion={FUSION} "
         f"snorm={bool(USE_SNORM and cohort)} beds={len(beds)} cohort={len(cohort)}",
         flush=True,
     )
