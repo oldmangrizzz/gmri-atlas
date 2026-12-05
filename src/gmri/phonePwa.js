@@ -5,7 +5,8 @@
  */
 
 export const ATLAS_PHONE_MANIFEST = '/gmri-atlas.webmanifest';
-export const ATLAS_PHONE_START = '/?gmri=atlas&gmri_voice=local&gmri_laya=/api/gmri';
+export const ATLAS_PHONE_START =
+  '/?gmri=atlas&gmri_voice=local&gmri_laya=/api/gmri';
 
 export function installAtlasPhoneManifest(doc = globalThis.document) {
   if (!doc?.querySelector) return false;

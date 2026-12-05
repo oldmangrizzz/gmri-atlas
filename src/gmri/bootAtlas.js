@@ -109,7 +109,7 @@ async function mountAtlasShell(
     voice: (voiceCtl = voiceSetup.voiceControl(router, (event) =>
       shell.voiceEvent(event),
     )),
-    giscloud: createGisCloudAtlas({ application }),
+    giscloud: createGisCloudAtlas(),
   });
   globalThis.__gmriAtlas = { shell, router, receipts, voice: voiceCtl };
   return shell;

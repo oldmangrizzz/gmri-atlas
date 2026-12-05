@@ -29,7 +29,9 @@ function projectOnSegment(p, a, b) {
   const vy = b.lat - ay;
   const den = vx * vx + vy * vy;
   const t =
-    den <= 0 ? 0 : Math.max(0, Math.min(1, ((p.lon - ax) * vx + (p.lat - ay) * vy) / den));
+    den <= 0
+      ? 0
+      : Math.max(0, Math.min(1, ((p.lon - ax) * vx + (p.lat - ay) * vy) / den));
   const lat = ay + t * vy;
   const lon = ax + t * vx;
   return { lat, lon, t };
@@ -188,6 +190,7 @@ export function createGuidance({
     const dest = destPoint(state);
     if (dest && haversineM(point, dest) <= ARRIVE_M) {
       onUpdate({ kind: 'arrived', position: point });
+      // i18n-ignore: spoken by the local TTS, English-only
       await say("You've arrived.");
       stop();
       return;
@@ -200,6 +203,7 @@ export function createGuidance({
       if (t - lastRerouteAt >= REROUTE_COOLDOWN_MS) {
         lastRerouteAt = t;
         onUpdate({ kind: 'off_route', position: point, distM: loc.distM });
+        // i18n-ignore: spoken by the local TTS, English-only
         await say('Rerouting.');
         try {
           const next = await reroute(point);
@@ -227,11 +231,7 @@ export function createGuidance({
     });
     // If we just passed a maneuver without an at-turn cue (sparse GPS),
     // speak that turn now so a highway exit is not silent after the 1-mile warning.
-    if (
-      lastCue &&
-      nxt &&
-      nxt.index !== lastCue.index
-    ) {
+    if (lastCue && nxt && nxt.index !== lastCue.index) {
       const atBand = ALERT_BANDS_M.at(-1);
       const passed = `${lastCue.index}:${atBand}`;
       if (!spoken.has(passed)) {

@@ -4956,5 +4956,7 @@
   "Dismiss": "Dispensar",
   "Keep": "Manter",
   "Keep this outline on the board (K)": "Manter este contorno no mapa (K)",
-  "Search outline": "Contorno da busca"
+  "Search outline": "Contorno da busca",
+  "Cancelled.": "Cancelado.",
+  "I could not run that as a local command.": "Não consegui executar isso como comando local."
 }

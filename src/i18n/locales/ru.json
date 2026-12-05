@@ -5065,5 +5065,7 @@
   "Dismiss": "Скрыть",
   "Keep": "Оставить",
   "Keep this outline on the board (K)": "Сохранить этот контур на доске (K)",
-  "Search outline": "Контур поиска"
+  "Search outline": "Контур поиска",
+  "Cancelled.": "Отменено.",
+  "I could not run that as a local command.": "Не удалось выполнить это как локальную команду."
 }

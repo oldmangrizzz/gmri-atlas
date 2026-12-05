@@ -5065,5 +5065,7 @@
   "Dismiss": "Закрити",
   "Keep": "Залишити",
   "Keep this outline on the board (K)": "Зберегти цей контур на дошці (K)",
-  "Search outline": "Контур пошуку"
+  "Search outline": "Контур пошуку",
+  "Cancelled.": "Скасовано.",
+  "I could not run that as a local command.": "Не вдалося виконати це як локальну команду."
 }

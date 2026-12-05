@@ -4738,5 +4738,7 @@
   "Dismiss": "關閉",
   "Keep": "保留",
   "Keep this outline on the board (K)": "保留此輪廓在畫板上 (K)",
-  "Search outline": "搜索輪廓"
+  "Search outline": "搜索輪廓",
+  "Cancelled.": "已取消。",
+  "I could not run that as a local command.": "無法將其作為本地命令執行。"
 }

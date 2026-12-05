@@ -5283,5 +5283,7 @@
   "Dismiss": "إغلاق",
   "Keep": "إبقاء",
   "Keep this outline on the board (K)": "الإبقاء على هذا المخطط على اللوحة (K)",
-  "Search outline": "مخطط البحث"
+  "Search outline": "مخطط البحث",
+  "Cancelled.": "تم الإلغاء.",
+  "I could not run that as a local command.": "لم أتمكن من تنفيذ ذلك كأمر محلي."
 }

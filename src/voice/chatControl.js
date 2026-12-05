@@ -411,7 +411,9 @@ export function bindChatControl({ ui, session, onOpen, dataManager }) {
       if (disposed) return false;
       restoreUnsentQuestion();
       const fail = error?.message || String(error);
-      if (/OPENAI_API_KEY|GEMINI|API_KEY_MISSING|Provider Settings/i.test(fail)) {
+      if (
+        /OPENAI_API_KEY|GEMINI|API_KEY_MISSING|Provider Settings/i.test(fail)
+      ) {
         connecting = false;
         unsentQuestion = null;
         message('user', text);

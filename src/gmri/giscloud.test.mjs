@@ -199,28 +199,14 @@ test('giscloud: feature fetch caps at FEATURE_CAP', async () => {
 test('giscloud Atlas hook loads GeoJSON through the proxy, never a key', async () => {
   const added = [];
   const removed = [];
-  const application = {
-    getComponents() {
-      return {
-        viewer: {
-          dataSources: {
-            add(ds) {
-              added.push(ds);
-            },
-            remove(ds) {
-              removed.push(ds);
-              return true;
-            },
-          },
-        },
-      };
+  const overlay = {
+    async add(fc, { name }) {
+      const ds = { name, fc };
+      added.push(ds);
+      return ds;
     },
-  };
-  const cesium = {
-    GeoJsonDataSource: {
-      async load(fc) {
-        return { name: '', fc };
-      },
+    async remove(ds) {
+      removed.push(ds);
     },
   };
   const seen = [];
@@ -253,9 +239,8 @@ test('giscloud Atlas hook loads GeoJSON through the proxy, never a key', async (
     return jsonRes({}, 404);
   };
   const hook = createGisCloudAtlas({
-    application,
     fetchImpl,
-    cesium,
+    overlay,
     baseUrl: '/api/gmri/giscloud',
   });
   const st = await hook.status();

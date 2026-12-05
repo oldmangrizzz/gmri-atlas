@@ -357,9 +357,7 @@ export function createCommandRouter({
           question: parsed.question,
           context: {
             ...base,
-            ...(heardAround && heardAround.length
-              ? { heardAround }
-              : {}),
+            ...(heardAround && heardAround.length ? { heardAround } : {}),
           },
           signal,
         });

@@ -217,7 +217,8 @@ test('intel toggle reports the requested mode', () => {
 });
 
 test('boot glue is a no-op with the flag off (upstream unchanged)', async () => {
-  globalThis.localStorage?.removeItem?.('gmri.atlas');
+  // Atlas is on by default; this covers the explicit ?gmri=off setting.
+  globalThis.localStorage?.setItem?.('gmri.atlas', '0');
   const { atlasOmitViews, mountAtlas } = await import('./bootAtlas.js');
   assert.deepEqual(atlasOmitViews(), []);
   let touched = false;

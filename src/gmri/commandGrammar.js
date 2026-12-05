@@ -369,7 +369,7 @@ export const GRAMMAR_EXAMPLES = Object.freeze([
   ['street view at Sundance Square', 'show_street_level'],
   ['clear the map', 'clear_annotations'],
   ["what's around me", 'area_awareness'],
-  ["what did they say", 'scene_speech'],
+  ['what did they say', 'scene_speech'],
   ["what's being said around me", 'scene_speech'],
   ['stop tracking', 'stop_tracking'],
   ['whole globe', 'zoom_to_globe'],

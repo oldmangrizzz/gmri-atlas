@@ -4847,5 +4847,7 @@
   "Dismiss": "Stäng",
   "Keep": "Behåll",
   "Keep this outline on the board (K)": "Behåll denna gräns på kartan (K)",
-  "Search outline": "Sökgräns"
+  "Search outline": "Sökgräns",
+  "Cancelled.": "Avbrutet.",
+  "I could not run that as a local command.": "Jag kunde inte köra det som ett lokalt kommando."
 }

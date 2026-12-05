@@ -1,5 +1,16 @@
 import '../../testSupport/registerDom.mjs';
 import test from 'node:test';
+
+// GMRI Atlas is on by default and routes typed chat to the local pipeline;
+// these tests cover the upstream (cloud session) chat path, so pin it off and
+// report a configured provider key so chat does not fall back to local.
+localStorage.setItem('gmri.atlas', '0');
+globalThis.fetch = async () => ({
+  ok: true,
+  json: async () => ({
+    keys: [{ id: 'openai', set: true, envVars: ['OPENAI_API_KEY'] }],
+  }),
+});
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createPinia } from 'pinia';

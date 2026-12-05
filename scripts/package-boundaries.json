@@ -4723,6 +4723,8 @@
       "./voice/realtime-session"
     ],
     "modules": [
+      "src/gmri/features.js",
+      "src/gmri/localText.js",
       "src/browserStorage.js",
       "src/cityPois.js",
       "src/data/aircraftLayerIds.js",
@@ -4836,6 +4838,8 @@
       "./voice/actions"
     ],
     "modules": [
+      "src/gmri/features.js",
+      "src/gmri/localText.js",
       "src/data/layerCodeWords.js",
       "src/layers/streetLevel/cityMarkers.js",
       "scripts/qa-street-level.mjs",
@@ -8024,6 +8028,8 @@
   "voice-session-controls": {
     "exports": ["./voice/session-controls"],
     "modules": [
+      "src/gmri/features.js",
+      "src/gmri/localText.js",
       "src/browserStorage.js",
       "src/cityPois.js",
       "src/data/aircraftLayerIds.js",

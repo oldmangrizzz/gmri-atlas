@@ -4738,5 +4738,7 @@
   "Dismiss": "閉じる",
   "Keep": "残す",
   "Keep this outline on the board (K)": "この輪郭をボードに残す (K)",
-  "Search outline": "検索の輪郭"
+  "Search outline": "検索の輪郭",
+  "Cancelled.": "キャンセルしました。",
+  "I could not run that as a local command.": "ローカルコマンドとして実行できませんでした。"
 }

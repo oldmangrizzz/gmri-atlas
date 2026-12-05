@@ -1,26 +1,16 @@
 /**
  * Atlas hook for GIS Cloud: list the account's own maps/layers (via the
- * same-origin proxy) and load feature layers as GeoJSON data sources.
+ * same-origin proxy) and load feature layers as GeoJSON.
+ * Drawing goes through an injected `overlay` ({ add, remove }) so this module
+ * never reaches the viewer or Cesium; without one, layers are kept as data.
  * The browser never sees GISCLOUD_API_KEY.
  * @module gmri/giscloudAtlas
  */
 
-function resolveViewer(application) {
-  return (
-    application?.viewer ||
-    application?.cesiumViewer ||
-    application?.getViewer?.() ||
-    application?.getComponents?.()?.viewer ||
-    application?.getComponents?.()?.scene?.viewer ||
-    null
-  );
-}
-
 export function createGisCloudAtlas({
-  application = null,
   baseUrl = '/api/gmri/giscloud',
   fetchImpl = globalThis.fetch,
-  cesium = globalThis.Cesium,
+  overlay = null,
   timeoutMs = 30000,
 } = {}) {
   const root = String(baseUrl).replace(/\/$/, '');
@@ -57,16 +47,12 @@ export function createGisCloudAtlas({
     if (!Number.isInteger(layerId) || layerId <= 0) return { ok: false };
     if (sources.has(layerId)) return { ok: true, already: true };
     const fc = await get(`/layers/${layerId}/features.geojson`);
-    const viewer = resolveViewer(application);
-    if (cesium?.GeoJsonDataSource && viewer?.dataSources) {
-      const ds = await cesium.GeoJsonDataSource.load(fc, {
-        clampToGround: true,
-      });
-      ds.name = name || `giscloud-${layerId}`;
-      viewer.dataSources.add(ds);
-      sources.set(layerId, ds);
+    const label = name || `giscloud-${layerId}`;
+    if (overlay?.add) {
+      const handle = await overlay.add(fc, { name: label });
+      sources.set(layerId, { handle, name: label });
     } else {
-      sources.set(layerId, { geojson: fc, name });
+      sources.set(layerId, { geojson: fc, name: label });
     }
     return {
       ok: true,
@@ -78,9 +64,8 @@ export function createGisCloudAtlas({
     const layerId = Number(id);
     const ds = sources.get(layerId);
     if (!ds) return { ok: true };
-    const viewer = resolveViewer(application);
-    if (ds && viewer?.dataSources?.remove && ds.name != null)
-      viewer.dataSources.remove(ds, true);
+    if (ds.handle !== undefined && overlay?.remove)
+      await overlay.remove(ds.handle);
     sources.delete(layerId);
     return { ok: true };
   }

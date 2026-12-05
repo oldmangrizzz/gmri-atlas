@@ -16,13 +16,10 @@ function viewerOf(application) {
   );
 }
 
-export function cameraLonLat(application, cesium = globalThis.Cesium) {
+export function cameraLonLat(application) {
   const carto = viewerOf(application)?.camera?.positionCartographic;
   if (!carto) return null;
-  const toDeg = (rad) =>
-    cesium?.Math?.toDegrees
-      ? cesium.Math.toDegrees(rad)
-      : (rad * 180) / Math.PI;
+  const toDeg = (rad) => (rad * 180) / Math.PI;
   const lat = toDeg(carto.latitude);
   const lon = toDeg(carto.longitude);
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
@@ -56,7 +53,6 @@ export function hasCoordinates(point) {
 export async function readCurrentLocation({
   geolocation = globalThis.navigator?.geolocation,
   application = null,
-  cesium = globalThis.Cesium,
   timeoutMs = 8000,
 } = {}) {
   let gpsError = null;
@@ -80,7 +76,7 @@ export async function readCurrentLocation({
   } else if (geolocation === undefined || geolocation === null) {
     gpsError = 'unavailable';
   }
-  const cam = cameraLonLat(application, cesium);
+  const cam = cameraLonLat(application);
   if (cam) return { ...cam, source: 'map' };
   return gpsError ? { error: gpsError } : null;
 }

@@ -4956,5 +4956,7 @@
   "Dismiss": "סגירה",
   "Keep": "השארה",
   "Keep this outline on the board (K)": "שמירת קו מתאר זה על הלוח (K)",
-  "Search outline": "קו מתאר מחיפוש"
+  "Search outline": "קו מתאר מחיפוש",
+  "Cancelled.": "בוטל.",
+  "I could not run that as a local command.": "לא הצלחתי להריץ זאת כפקודה מקומית."
 }

@@ -4847,5 +4847,7 @@
   "Dismiss": "Verwerfen",
   "Keep": "Behalten",
   "Keep this outline on the board (K)": "Diesen Umriss behalten (K)",
-  "Search outline": "Suchumriss"
+  "Search outline": "Suchumriss",
+  "Cancelled.": "Abgebrochen.",
+  "I could not run that as a local command.": "Das konnte ich nicht als lokalen Befehl ausführen."
 }

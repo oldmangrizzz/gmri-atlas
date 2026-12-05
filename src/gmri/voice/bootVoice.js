@@ -83,6 +83,7 @@ export function setupVoice({
         return {
           loop,
           listening: false,
+          // i18n-ignore: Atlas typed-command label, English-only
           label: 'Type a command, then yes or no to confirm.',
           async start() {},
           stop() {

@@ -22,7 +22,11 @@ import {
   formatRouteSummary,
   presetLayerIds,
 } from './atlasLayout.js';
-import { createGuidance, phraseUpcoming, requestScreenWakeLock } from './guidance.js';
+import {
+  createGuidance,
+  phraseUpcoming,
+  requestScreenWakeLock,
+} from './guidance.js';
 
 function el(doc, tag, attrs = {}, text) {
   const node = doc.createElement(tag);
@@ -114,7 +118,8 @@ export function createAtlasShell({
         mode: route.guidance.mode || 'auto',
         agentStamp,
       });
-      if (planned?.status !== 'ok' || !planned.chosen?.shape?.length) return null;
+      if (planned?.status !== 'ok' || !planned.chosen?.shape?.length)
+        return null;
       const next = {
         ...route.guidance,
         shape: planned.chosen.shape,
@@ -155,8 +160,10 @@ export function createAtlasShell({
           u.next.distM,
         ).replace(/\.$/, '');
       } else if (u.kind === 'arrived') {
+        // i18n-ignore: Atlas guidance is English-only, spoken by the local TTS
         nextTurn.textContent = 'Arrived';
       } else if (u.kind === 'off_route' || u.kind === 'rerouted') {
+        // i18n-ignore: Atlas guidance is English-only, spoken by the local TTS
         nextTurn.textContent = 'Rerouting';
       }
     },

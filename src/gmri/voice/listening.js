@@ -383,8 +383,7 @@ export function createSceneMemory({
   return {
     add(turn) {
       const role = turn?.role || turn?.attribution?.role || 'someone';
-      const embedding =
-        turn?.embedding || turn?.attribution?.embedding || null;
+      const embedding = turn?.embedding || turn?.attribution?.embedding || null;
       let label = turn?.label || turn?.attribution?.label;
       if (role === 'partner') label = 'you';
       else if (role === 'uncertain') label = label || 'someone';

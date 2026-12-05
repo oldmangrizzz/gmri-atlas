@@ -200,7 +200,11 @@ export function createVoiceLoop({
           // Only the partner's attributed words can issue or confirm a
           // command. Everyone else's speech, and uncertain attribution,
           // stay in the scene and are not spoken as a rejection.
-          if (attributeSpeaker && attribution && attribution.canInstruct === false) {
+          if (
+            attributeSpeaker &&
+            attribution &&
+            attribution.canInstruct === false
+          ) {
             onEvent({
               type: 'scene',
               text: heard,
