@@ -1,5 +1,10 @@
 import { supportedVoiceProviders } from './providerCapabilities.js';
 import { browserStorage } from '../browserStorage.js';
+import {
+  localAtlasVoice,
+  runLocalTypedCommand,
+  shouldUseLocalTextPipeline,
+} from '../gmri/localText.js';
 
 const STORAGE_KEY = 'gev.voice.provider';
 
@@ -78,11 +83,17 @@ export function createProviderCommands(options, { bind, factories, storage }) {
       /* Storage is optional. */
     }
     mount(presentation);
-    if (resume && !disposed && provider === next)
-      void current.session.start({
-        pushToTalk,
-        ...(textOnly ? { textOnly } : {}),
-      });
+    if (resume && !disposed && provider === next) {
+      const local = shouldUseLocalTextPipeline() ? localAtlasVoice() : null;
+      if (local) {
+        if (!textOnly && typeof local.start === 'function') void local.start();
+      } else {
+        void current.session.start({
+          pushToTalk,
+          ...(textOnly ? { textOnly } : {}),
+        });
+      }
+    }
     // The new control renders first; focus stays on the provider choice.
     void current.ui?.focus?.(['provider'], { anyVisibility: true });
     return true;
@@ -100,6 +111,10 @@ export function createProviderCommands(options, { bind, factories, storage }) {
 
   const sendTextCommand = (text) => {
     if (disposed) return false;
+    if (shouldUseLocalTextPipeline() && localAtlasVoice()?.loop) {
+      void runLocalTypedCommand(text);
+      return true;
+    }
     return current.session.sendText(text);
   };
 
@@ -123,7 +138,17 @@ export function createProviderCommands(options, { bind, factories, storage }) {
     get disposed() {
       return disposed;
     },
-    start: (settings) => !disposed && current.session.start(settings),
+    start: (settings) => {
+      if (disposed) return false;
+      const local = shouldUseLocalTextPipeline() ? localAtlasVoice() : null;
+      if (local) {
+        // Atlas: never start an OpenAI/Gemini session (voice or typed).
+        if (!settings?.textOnly && typeof local.start === 'function')
+          void local.start();
+        return true;
+      }
+      return current.session.start(settings);
+    },
     stop,
     destroy,
     isActive: () => !disposed && current.session.isActive(),

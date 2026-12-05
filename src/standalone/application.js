@@ -28,6 +28,7 @@ export function createStandaloneApplication({
   sources = {},
   streetLevelProviders,
   allowQaRegistration = false,
+  omitViews = [],
 }) {
   if (constructed)
     throw new Error('The standalone application already owns this page');
@@ -50,6 +51,7 @@ export function createStandaloneApplication({
   let placeSearch;
   let catalog;
   return createApplication({
+    omitViews,
     createScene: async (context) => {
       // A language switch applies in place; the page's own markup follows.
       context.defer(followPageLocale(document));

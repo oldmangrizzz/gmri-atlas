@@ -3,6 +3,11 @@ import { bindChatPreferences } from './chatPreferences.js';
 import { readStoredCloudVoiceAuthMode } from './cloudVoiceAuth.js';
 import { isStoppable } from './session.js';
 import { t } from '../i18n/index.js';
+import {
+  refreshCloudKeyPresence,
+  runLocalTypedCommand,
+  shouldUseLocalTextPipeline,
+} from '../gmri/localText.js';
 import { prefersReducedMotion } from '../reducedMotion.js';
 
 /** The longest command, including the message and attached data, sent to the model. */
@@ -105,12 +110,14 @@ export function bindChatControl({ ui, session, onOpen, dataManager }) {
   // never take focus from what the user is typing in.
   // ChatGPT sign-in covers OpenAI voice only; typed chat still uses the key.
   const authNote = () =>
-    ui.state.root.provider === 'openai' &&
-    readStoredCloudVoiceAuthMode() === 'oauth'
-      ? t(
-          'Typed chat uses your OpenAI API key. ChatGPT sign-in covers voice only.',
-        )
-      : '';
+    shouldUseLocalTextPipeline()
+      ? ''
+      : ui.state.root.provider === 'openai' &&
+          readStoredCloudVoiceAuthMode() === 'oauth'
+        ? t(
+            'Typed chat uses your OpenAI API key. ChatGPT sign-in covers voice only.',
+          )
+        : '';
   function open({ focus = true } = {}) {
     leaveChatSettings();
     // Chat replaces voice, a stale voice error included, so the dock stops
@@ -283,6 +290,7 @@ export function bindChatControl({ ui, session, onOpen, dataManager }) {
       aborts.add(abort);
     });
   }
+  void refreshCloudKeyPresence();
   async function submit(asked = null, { callerKeepsDraft = false } = {}) {
     const fromDraft = asked === null;
     const sent = asked ?? draft;
@@ -319,6 +327,44 @@ export function bindChatControl({ ui, session, onOpen, dataManager }) {
     replies.clear();
     latestReply = undefined;
     sync();
+    if (shouldUseLocalTextPipeline()) {
+      connecting = false;
+      setStatus(() => t('Thinking…'));
+      preview(t('Thinking…'));
+      message('user', text);
+      attachments.clear();
+      if (draft === sent) setDraft('');
+      preferences.remember(text);
+      try {
+        const event = await runLocalTypedCommand(
+          compose(heldReference?.data, draftAttachments),
+        );
+        if (attempt !== revision || disposed) return false;
+        const say =
+          event.say ||
+          event.text ||
+          (event.type === 'cancelled' ? t('Cancelled.') : '');
+        if (say) message('assistant', say);
+        setStatus(say);
+        preview(say);
+      } catch (error) {
+        if (attempt !== revision || disposed) return false;
+        const fail = error?.message || String(error);
+        // Never surface a provider-key error from this path.
+        if (!/OPENAI_API_KEY|GEMINI|Provider Settings/i.test(fail)) {
+          setStatus(fail);
+          preview(fail);
+          message('assistant', fail);
+        } else {
+          const fallback = t('I could not run that as a local command.');
+          setStatus(fallback);
+          preview(fallback);
+        }
+      }
+      busy = false;
+      sync();
+      return true;
+    }
     setStatus(() => t('Connecting…'));
     preview(t('Connecting…'));
     try {
@@ -364,6 +410,33 @@ export function bindChatControl({ ui, session, onOpen, dataManager }) {
       session.stop();
       if (disposed) return false;
       restoreUnsentQuestion();
+      const fail = error?.message || String(error);
+      if (/OPENAI_API_KEY|GEMINI|API_KEY_MISSING|Provider Settings/i.test(fail)) {
+        connecting = false;
+        unsentQuestion = null;
+        message('user', text);
+        attachments.clear();
+        if (draft === sent) setDraft('');
+        preferences.remember(text);
+        try {
+          const event = await runLocalTypedCommand(
+            compose(heldReference?.data, draftAttachments),
+          );
+          if (attempt !== revision || disposed) return false;
+          const say = event.say || event.text || '';
+          if (say) message('assistant', say);
+          setStatus(say);
+          preview(say);
+        } catch (localError) {
+          if (attempt !== revision || disposed) return false;
+          const fallback = t('I could not run that as a local command.');
+          setStatus(fallback);
+          preview(fallback);
+        }
+        busy = false;
+        sync();
+        return true;
+      }
       setStatus(error.message);
       preview(error.message);
       busy = false;
@@ -441,12 +514,14 @@ export function bindChatControl({ ui, session, onOpen, dataManager }) {
             : null,
         });
       preferences.render();
-      void ui.focus(['chatInput']);
+      if (shouldUseLocalTextPipeline()) void submit();
+      else void ui.focus(['chatInput']);
     }),
     ui.on('chat-suggestion', (text) => {
       setDraft(text);
       preferences.render();
-      void ui.focus(['chatInput']);
+      if (shouldUseLocalTextPipeline()) void submit();
+      else void ui.focus(['chatInput']);
     }),
     ui.on('chat-quick-change', (checked) => preferences.setQuick(checked)),
     // The voice panel's own handler runs first; a second click has just

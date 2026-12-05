@@ -3,6 +3,7 @@ import { startPageLocale } from './i18n/page.js';
 import { describeError } from './app/errors.js';
 import { t } from './i18n/index.js';
 import { PHOTON_SETTING as photonSetting } from './search/photonSetting.js';
+import { atlasOmitViews, mountAtlas } from './gmri/bootAtlas.js';
 
 // The page's language loads before any view renders: its catalog, then the
 // application that renders in it.
@@ -15,11 +16,16 @@ const application = startPageLocale(document).then(() =>
         ? {}
         : { endpoints: { photon: photonSetting } },
     allowQaRegistration: import.meta.env.DEV,
+    // GMRI Atlas mode: [] (upstream behaviour) unless ?gmri=atlas is set.
+    omitViews: atlasOmitViews(),
   }),
 );
 
 application
-  .then((app) => app.start())
+  .then(async (app) => {
+    await app.start();
+    await mountAtlas(app);
+  })
   .catch((error) => {
     console.error("God's Eye View initialization failed:", error);
     const loaderStatus = document.querySelector(
@@ -30,3 +36,5 @@ application
     });
     loaderStatus.style.color = '#ff4444';
   });
+
+export { application };

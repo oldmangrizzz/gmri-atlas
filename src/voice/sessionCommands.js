@@ -10,6 +10,10 @@ import { VoiceCardControls } from './voiceCard.js';
 import { PointerReticle } from './pointerReticle.js';
 import { VOICE_PROVIDERS } from './providerCapabilities.js';
 import { t, translateKnown } from '../i18n/index.js';
+import {
+  localAtlasVoice,
+  shouldUseLocalTextPipeline,
+} from '../gmri/localText.js';
 
 /**
  * Actions whose success selects an entity on the map, and the identity each
@@ -332,6 +336,13 @@ export function createVoiceCommands({
     ? bindVoiceMiniPreview({ ui, session })
     : null;
   const startVoice = () => {
+    if (shouldUseLocalTextPipeline()) {
+      const voice = localAtlasVoice();
+      if (typeof voice?.start === 'function') {
+        void voice.start();
+        return;
+      }
+    }
     if (panelMount?.panel.snapshot().previewEnabled)
       panelMount.panel.select('preview');
     void session.start({ pushToTalk: false });
@@ -339,6 +350,15 @@ export function createVoiceCommands({
   const buttonHandler = () => {
     if (canStartVoice?.() === false || adapter.ignoreButtonClick?.()) return;
     chat?.close();
+    if (shouldUseLocalTextPipeline()) {
+      const voice = localAtlasVoice();
+      if (voice) {
+        if (session.isActive()) session.stop();
+        if (voice.listening) voice.stop();
+        else startVoice();
+        return;
+      }
+    }
     if (session.isActive() && adapter.getStartOptions?.().textOnly) {
       session.stop();
       startVoice();

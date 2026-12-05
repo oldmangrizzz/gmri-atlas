@@ -1,0 +1,23 @@
+{
+  "doc": "Spoken aliases and pin fixes applied at snap time on top of the OSM core gazetteer. Rebuilds of dfw-gazetteer-core.json do not wipe these. Cook Children's Medical Center is the main Fort Worth campus at 801 7th Ave (published campus coordinates), not the Northeast or Denton sites, not Cooks Lane.",
+  "entries": {
+    "Cook Children's Medical Center": {
+      "lat": 32.73648,
+      "lon": -97.3408,
+      "aliases": [
+        "Cook Children's",
+        "Cook Childrens",
+        "Cook Children",
+        "Cook Children's hospital",
+        "Cook Childrens hospital",
+        "Cook Children's Medical Center Fort Worth",
+        "Cook Children's Fort Worth",
+        "Cooks",
+        "Cook's",
+        "Cooks hospital",
+        "801 7th Ave",
+        "801 7th Avenue"
+      ]
+    }
+  }
+}

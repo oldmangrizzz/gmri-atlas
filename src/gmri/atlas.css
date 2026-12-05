@@ -1,0 +1,167 @@
+/* GMRI Atlas mode. Loaded only when the flag is on. */
+body.gmri-atlas-mode:not(.gmri-atlas-intel) #left-panel-stack,
+body.gmri-atlas-mode:not(.gmri-atlas-intel) #right-context-rail,
+body.gmri-atlas-mode:not(.gmri-atlas-intel) [data-gev-view='display-controls'],
+body.gmri-atlas-mode:not(.gmri-atlas-intel) [data-gev-view='command-dock'],
+body.gmri-atlas-mode:not(.gmri-atlas-intel) [data-gev-view='layer-panels'],
+body.gmri-atlas-mode:not(.gmri-atlas-intel) [data-gev-view='context'] {
+  display: none !important;
+}
+.gmri-atlas {
+  --gmri-bg: rgba(10, 12, 16, 0.82);
+  --gmri-fg: #e8eef5;
+  --gmri-muted: #8a97a8;
+  --gmri-accent: #4fd1c5;
+  font:
+    500 14px/1.3 Inter,
+    system-ui,
+    sans-serif;
+  color: var(--gmri-fg);
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 900;
+}
+.gmri-atlas > * {
+  pointer-events: auto;
+}
+.gmri-strip {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--gmri-bg);
+  backdrop-filter: blur(6px);
+  white-space: nowrap;
+  max-width: calc(100vw - 32px);
+}
+.gmri-next {
+  font-weight: 700;
+  font-size: 16px;
+}
+.gmri-summary,
+.gmri-eta {
+  color: var(--gmri-muted);
+}
+.gmri-priority {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font:
+    700 12px JetBrains Mono,
+    monospace;
+  letter-spacing: 0.05em;
+  background: #2b3440;
+}
+.gmri-priority[data-level='PRIORITY'] {
+  background: #b7791f;
+  color: #111;
+}
+.gmri-priority[data-level='FLASH'] {
+  background: #e53e3e;
+  color: #fff;
+}
+.gmri-intel-toggle,
+.gmri-panel-toggle,
+.gmri-preset,
+.gmri-send,
+.gmri-listen {
+  font: inherit;
+  color: var(--gmri-fg);
+  background: #1f2730;
+  border: 1px solid #334050;
+  border-radius: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.gmri-preset[aria-pressed='true'] {
+  border-color: var(--gmri-accent);
+  color: var(--gmri-accent);
+}
+.gmri-panel {
+  position: absolute;
+  top: 72px;
+  max-width: 260px;
+}
+.gmri-panel-left {
+  left: 12px;
+}
+.gmri-panel-right {
+  right: 12px;
+}
+.gmri-panel-body {
+  margin-top: 6px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--gmri-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.gmri-panel-body[hidden] {
+  display: none;
+}
+.gmri-hazard-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.gmri-muted {
+  color: var(--gmri-muted);
+}
+.gmri-voicebar {
+  position: absolute;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(
+    720px,
+    calc(
+      100vw - 32px - env(safe-area-inset-left, 0px) -
+        env(safe-area-inset-right, 0px)
+    )
+  );
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--gmri-bg);
+}
+.gmri-command {
+  font: inherit;
+  color: var(--gmri-fg);
+  background: #0f141a;
+  border: 1px solid #334050;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.gmri-receipt {
+  grid-column: 1 / -1;
+  color: var(--gmri-muted);
+  min-height: 1.3em;
+  font-size: 13px;
+}
+.gmri-receipt[data-status='done'] {
+  color: var(--gmri-accent);
+}
+.gmri-listen[aria-pressed='true'] {
+  border-color: #3fb7c8;
+  color: #3fb7c8;
+}
+
+@media (pointer: coarse) {
+  .gmri-listen,
+  .gmri-send {
+    min-height: 56px;
+    min-width: 88px;
+    padding: 12px 18px;
+    font-size: 1.05rem;
+  }
+}
